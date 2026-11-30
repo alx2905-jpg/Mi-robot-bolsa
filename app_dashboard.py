@@ -675,34 +675,31 @@ with t_chart:
     st.subheader(f"🌐 Gráfico Interactivo TradingView en Vivo ({ticker})")
     tv_interval = "D" if intervalo == "1d" else "60" if intervalo == "1h" else "15" if intervalo == "15m" else "5"
     tv_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <body style="margin:0;padding:0;background:#060b12;">
-    <div class="tradingview-widget-container" style="height:490px;width:100%;">
-      <div id="tradingview_chart" style="height:490px;width:100%;"></div>
-      <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
-      <script type="text/javascript">
-      new TradingView.widget({{
-        "width": "100%",
-        "height": 490,
+    <div class="tradingview-widget-container" style="height:500px;width:100%;">
+      <div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%;"></div>
+      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+      {{
+        "autosize": true,
         "symbol": "{ticker}",
         "interval": "{tv_interval}",
         "timezone": "America/Bogota",
         "theme": "dark",
         "style": "1",
         "locale": "es",
-        "toolbar_bg": "#0b1220",
-        "enable_publishing": false,
+        "backgroundColor": "#060b12",
+        "gridColor": "rgba(22, 34, 54, 0.5)",
         "allow_symbol_change": true,
-        "studies": ["MASimple@tv-basicstudies", "RSI@tv-basicstudies"],
-        "container_id": "tradingview_chart"
-      }});
+        "calendar": false,
+        "studies": [
+          "STD;EMA",
+          "STD;RSI"
+        ],
+        "support_host": "https://www.tradingview.com"
+      }}
       </script>
     </div>
-    </body>
-    </html>
     """
-    components.html(tv_html, height=500, scrolling=False)
+    components.html(tv_html, height=510, scrolling=False)
 
     st.subheader(f"📉 Motor Cuantitativo Interno ({ticker} · {intervalo})")
     fig = make_subplots(
