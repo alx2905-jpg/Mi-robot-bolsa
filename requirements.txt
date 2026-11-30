@@ -9,3 +9,7 @@ scikit-learn
 openpyxl
 requests
 pytz
+
+google-genai
+groq
+numpy
