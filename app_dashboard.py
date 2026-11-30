@@ -12,6 +12,11 @@ from datetime import datetime
 import html
 import io
 from vista_agentes_ia import renderizar_pestana_agentes_ia
+from selector_opciones import (
+    obtener_alerta_earnings,
+    calcular_iv_rank,
+    seleccionar_top5_contratos,
+)
 
 
 # ==============================================================================
@@ -55,11 +60,14 @@ if "posiciones_ibkr" not in st.session_state:
         {"Símbolo": "SPY", "Tipo": "CALL", "Strike": 590.0, "Vencimiento": "2026-12-18", "Cant.": 1, "Costo Avg ($)": 4.50, "Precio Act. ($)": 5.80, "P&L ($)": 130.0},
     ]
 
+if "inteligencia_ia" not in st.session_state:
+    st.session_state["inteligencia_ia"] = {}
+
 # --- HEADER ---
 col_logo, col_status = st.columns([4, 1])
 with col_logo:
     st.title("⚡ OPTIONBOT PRO • IBKR & QUANT ENGINE")
-    st.caption("TradingView Live • Velas Japonesas (EMA 9/21, RSI, MACD) • Monte Carlo 500 Escenarios • Informe Fundamental • Agentes IA")
+    st.caption("TradingView Live • Motor Cuantitativo • Monte Carlo Régimen IA • Selector Opciones • Agentes Históricos")
 with col_status:
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
@@ -740,11 +748,32 @@ with t_chart:
     )
     st.plotly_chart(fig, use_container_width=True)
 
-# --- TAB 2: SIMULACIÓN MONTE CARLO (500 ESCENARIOS) ---
+# --- TAB 2: SIMULACIÓN MONTE CARLO CONDICIONADA POR RÉGIMEN IA ---
 with t_mc:
-    dias_proy = st.slider("Horizonte de proyección (días):", min_value=5, max_value=45, value=21)
+    intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+    col_mc_s1, col_mc_s2 = st.columns([2, 1.5])
+    with col_mc_s1:
+        dias_proy = st.slider("Horizonte de proyección (días):", min_value=5, max_value=45, value=21)
+    with col_mc_s2:
+        usar_regimen_ia = st.toggle(
+            "🧠 Condicionar con Análogos Históricos IA",
+            value=bool(intel_ticker),
+            disabled=not bool(intel_ticker),
+            help="Ejecute primero la pestaña 'Agentes IA' para ajustar la deriva con los análogos históricos."
+        )
+
     retornos = np.log(df_diario['Close'] / df_diario['Close'].shift(1)).dropna()
     media, vol = retornos.mean(), retornos.std()
+
+    if usar_regimen_ia and intel_ticker:
+        ret_30d_ia = intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0) / 100.0
+        media_ia = np.log(max(0.2, 1.0 + ret_30d_ia)) / 30.0
+        # Fusión bayesiana: 50% tendencia reciente + 50% régimen histórico similar
+        media = 0.5 * media + 0.5 * media_ia
+        st.success(f"🧠 **Modo Régimen IA Activo:** Deriva ajustada con retorno histórico análogo a 30D ({ret_30d_ia*100:+.2f}%).")
+    elif not intel_ticker:
+        st.caption("💡 Ejecute los **Agentes IA** en la última pestaña para calibrar esta simulación con eventos históricos similares.")
+
     np.random.seed(42)
     caminos = np.zeros((dias_proy, 500))
     caminos[0] = precio_actual
@@ -753,145 +782,4 @@ with t_mc:
 
     ruta_acertada = np.median(caminos, axis=1)
     p95 = np.percentile(caminos, 95, axis=1)
-    p5 = np.percentile(caminos, 5, axis=1)
-
-    mc1, mc2, mc3 = st.columns(3)
-    mc1.metric("Ruta Más Acertada (Mediana)", f"${ruta_acertada[-1]:.2f}", f"{((ruta_acertada[-1]/precio_actual)-1)*100:+.2f}%")
-    mc2.metric("Escenario Optimista (P95)", f"${p95[-1]:.2f}")
-    mc3.metric("Límite de Riesgo (P5)", f"${p5[-1]:.2f}")
-
-    fig_mc = go.Figure()
-    eje_x = list(range(dias_proy))
-    for i in range(75):
-        fig_mc.add_trace(go.Scatter(x=eje_x, y=caminos[:, i], mode='lines', line=dict(color='rgba(184,208,232,0.08)', width=1), showlegend=False))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=p95, mode='lines', line=dict(color='#00c8ff', dash='dash'), name=f'Optimista (${p95[-1]:.2f})'))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=ruta_acertada, mode='lines', line=dict(color='#00e89a', width=3), name=f'Ruta Más Acertada (${ruta_acertada[-1]:.2f})'))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=p5, mode='lines', line=dict(color='#ff3d6b', dash='dash'), name=f'Soporte Riesgo (${p5[-1]:.2f})'))
-
-    fig_mc.update_layout(
-        title=f"Simulación Monte Carlo (500 Escenarios) • {ticker} a {dias_proy} días",
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        xaxis_title="Días hacia el futuro", yaxis_title="Precio (USD)", height=460
-    )
-    st.plotly_chart(fig_mc, use_container_width=True)
-
-# --- TAB 3: CADENA DUAL CALL / PUT + GRIEGAS COMPLETAS ---
-with t_options:
-    activo = yf.Ticker(ticker)
-    if activo.options:
-        venc_elegido = st.selectbox("Fecha de Vencimiento:", activo.options[:10])
-        dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
-        T = dias_venc / 365.0
-
-        chain = activo.option_chain(venc_elegido)
-        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.88) & (chain.calls['strike'] <= precio_actual * 1.12)].copy()
-        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.88) & (chain.puts['strike'] <= precio_actual * 1.12)].copy()
-
-        merged = pd.merge(calls, puts, on="strike", suffixes=("_call", "_put")).sort_values("strike")
-        filas_dual = []
-        for _, r in merged.iterrows():
-            mid_c = round((r['bid_call'] + r['ask_call']) / 2, 2)
-            mid_p = round((r['bid_put'] + r['ask_put']) / 2, 2)
-            gc = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_call'], "call")
-            gp = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_put'], "put")
-
-            filas_dual.append({
-                "CALL OI": int(r['openInterest_call']) if pd.notna(r['openInterest_call']) else 0,
-                "CALL IV%": round(r['impliedVolatility_call'] * 100, 1),
-                "CALL Δ": gc['delta'],
-                "CALL Θ": gc['theta'],
-                "CALL $": mid_c,
-                "STRIKE": r['strike'],
-                "PUT $": mid_p,
-                "PUT Δ": gp['delta'],
-                "PUT Θ": gp['theta'],
-                "PUT IV%": round(r['impliedVolatility_put'] * 100, 1),
-                "PUT OI": int(r['openInterest_put']) if pd.notna(r['openInterest_put']) else 0,
-            })
-
-        df_dual = pd.DataFrame(filas_dual)
-        st.dataframe(df_dual, use_container_width=True, hide_index=True)
-
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            df_dual.to_excel(writer, index=False, sheet_name='Cadena_Dual')
-        st.download_button(
-            label="📥 Descargar Cadena Dual CALL/PUT en Excel (.xlsx)",
-            data=buffer.getvalue(),
-            file_name=f"Cadena_Opciones_{ticker}_{venc_elegido}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-    else:
-        st.info(f"El ticker **{ticker}** no dispone de cadena de opciones listada en Yahoo Finance.")
-
-# --- TAB 4: IBKR PANEL & GESTOR DE POSICIONES ---
-with t_ibkr:
-    col_con, col_ord = st.columns(2)
-    with col_con:
-        st.subheader("🔌 Configuración TWS / IB Gateway")
-        st.radio("Entorno:", ["📝 Paper Trading (Puerto 7497)", "💰 Live Trading (Puerto 7496)"], horizontal=True)
-        st.info("Por seguridad, la ejecución real se realiza manualmente desde su app móvil de IBKR tras validar la señal.")
-        st.code("""# Conexión segura de solo lectura (ibapi)
-from ibapi.client import EClient
-from ibapi.wrapper import EWrapper
-# Puerto Paper: 7497 | Puerto Live: 7496 | Host: 127.0.0.1""", language="python")
-
-    with col_ord:
-        st.subheader("📋 Registrar Operación Manual en Bitácora")
-        with st.form("form_posicion"):
-            f_tipo = st.selectbox("Tipo Contrato:", ["CALL", "PUT"])
-            f_strike = st.number_input("Strike ($):", value=round(precio_actual, 1), step=0.5)
-            f_venc = st.text_input("Vencimiento (YYYY-MM-DD):", value="2026-12-18")
-            f_cant = st.number_input("Contratos:", min_value=1, value=1)
-            f_costo = st.number_input("Prima Pagada ($):", min_value=0.05, value=1.00, step=0.05)
-            if st.form_submit_button("➕ Agregar a Posiciones Abiertas"):
-                st.session_state.posiciones_ibkr.append({
-                    "Símbolo": ticker, "Tipo": f_tipo, "Strike": f_strike,
-                    "Vencimiento": f_venc, "Cant.": f_cant, "Costo Avg ($)": f_costo,
-                    "Precio Act. ($)": f_costo, "P&L ($)": 0.0
-                })
-                st.rerun()
-
-    st.subheader("💼 Posiciones Abiertas")
-    df_pos = pd.DataFrame(st.session_state.posiciones_ibkr)
-    st.dataframe(df_pos, use_container_width=True, hide_index=True)
-
-# --- TAB 5: SEGURIDAD & PINE SCRIPT / WEBHOOK ---
-with t_sec:
-    s1, s2 = st.columns(2)
-    with s1:
-        st.subheader("🛡️ Checklist de Seguridad Activo")
-        st.markdown("""
-        - ✅ **Aislamiento de Fondos:** Sin credenciales de IBKR expuestas en la nube.
-        - ✅ **Cifrado HTTPS/TLS:** Despliegue protegido en Streamlit Cloud.
-        - ✅ **Variables de Entorno:** Secretos aislados fuera del código fuente.
-        - ✅ **2FA Obligatorio:** Autenticación en dos pasos en IBKR y GitHub.
-        - ✅ **Validación HMAC-SHA256 & Rate Limiting:** Protección contra inyección de alertas.
-        """)
-    with s2:
-        st.subheader("🌲 Pine Script v5 (EMA 9/21 + RSI + MACD)")
-        st.code("""//@version=5
-strategy("Options Bot Signal", overlay=true)
-fast = ta.ema(close, 9)
-slow = ta.ema(close, 21)
-rsi  = ta.rsi(close, 14)
-[ml, sl, hl] = ta.macd(close, 12, 26, 9)
-longEntry  = ta.crossover(fast, slow)  and rsi < 70 and ml > sl
-shortEntry = ta.crossunder(fast, slow) and rsi > 30 and ml < sl
-plot(fast, "EMA9", color=color.aqua)
-plot(slow, "EMA21", color=color.yellow)""", language="pascal")
-
-# --- TAB 6: INFORME FUNDAMENTAL DINÁMICO ---
-with t_reporte:
-    html_dinamico = construir_informe_html_dinamico(
-        symbol=ticker,
-        precio_act=precio_actual,
-        info=info_empresa,
-        noticias=noticias_empresa,
-        insiders=insiders_empresa
-    )
-    components.html(html_dinamico, height=2200, scrolling=True)
-
-# --- TAB 7: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
-with t_agentes:
-    renderizar_pestana_agentes_ia(ticker_default=ticker)
+    p5 = np.percentile(caminos, 
