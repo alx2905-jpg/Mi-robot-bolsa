@@ -675,11 +675,16 @@ with t_chart:
     st.subheader(f"🌐 Gráfico Interactivo TradingView en Vivo ({ticker})")
     tv_interval = "D" if intervalo == "1d" else "60" if intervalo == "1h" else "15" if intervalo == "15m" else "5"
     tv_html = f"""
-    <div class="tradingview-widget-container" style="height:500px;width:100%;">
-      <div class="tradingview-widget-container__widget" style="height:calc(100% - 32px);width:100%;"></div>
+    <!DOCTYPE html>
+    <html style="height:100%;margin:0;padding:0;">
+    <body style="height:100%;margin:0;padding:0;background:#060b12;overflow:hidden;">
+    <div class="tradingview-widget-container" style="height:520px;width:100%;">
+      <div class="tradingview-widget-container__widget" style="height:520px;width:100%;"></div>
       <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
       {{
-        "autosize": true,
+        "autosize": false,
+        "width": "100%",
+        "height": 520,
         "symbol": "{ticker}",
         "interval": "{tv_interval}",
         "timezone": "America/Bogota",
@@ -698,8 +703,10 @@ with t_chart:
       }}
       </script>
     </div>
+    </body>
+    </html>
     """
-    components.html(tv_html, height=510, scrolling=False)
+    components.html(tv_html, height=530, scrolling=False)
 
     st.subheader(f"📉 Motor Cuantitativo Interno ({ticker} · {intervalo})")
     fig = make_subplots(
