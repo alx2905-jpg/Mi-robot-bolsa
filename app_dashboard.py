@@ -10,138 +10,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.calibration import CalibratedClassifierCV
 from datetime import datetime
 import html
-import ioimport streamlit as st
-import pandas as pd
-from agente_arqueologo import AgenteArqueologo
-from agente_vigia import AgenteVigíaComparador
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def obtener_memoria_historica_cacheada(ticker: str, anos: int = 12) -> list[dict]:
-    """
-    Guarda en caché por 24 horas la excavación histórica del ticker para que las
-    consultas posteriores sean instantáneas y ahorren cuota de API.
-    """
-    arqueologo = AgenteArqueologo()
-    df_choques = arqueologo.escanear_choques_historicos(ticker=ticker, anos=anos, top_n=8)
-    return arqueologo.enriquecer_eventos_con_ia(ticker=ticker, df_choques=df_choques)
-
-
-def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
-    """
-    Renderiza el panel completo del Sistema Multi-Agente dentro de Streamlit.
-    """
-    st.markdown("## 🧠 Centro de Inteligencia Multi-Agente: Análogos Históricos")
-    st.caption(
-        "Escanea choques extremos del pasado, los cruza con las noticias y el régimen macro actual "
-        "mediante similitud vectorial y proyecta probabilidades empíricas."
-    )
-
-    col_inp1, col_inp2, col_btn = st.columns([2, 1, 1.5])
-    with col_inp1:
-        ticker = st.text_input(
-            "Ticker a investigar:",
-            value=ticker_default,
-            key="ia_ticker_input"
-        ).strip().upper()
-    with col_inp2:
-        anos_historia = st.selectbox(
-            "Ventana histórica:",
-            options=[5, 10, 12, 15],
-            index=2,
-            format_func=lambda x: f"{x} años",
-            key="ia_anos_select"
-        )
-    with col_btn:
-        st.markdown("<br>", unsafe_allow_html=True)
-        ejecutar = st.button("🚀 Ejecutar Agentes IA", use_container_width=True, type="primary")
-
-    if not ejecutar:
-        st.info(
-            "Presione **Ejecutar Agentes IA** para que el *Agente Arqueólogo* excave el historial "
-            "de la acción y el *Agente Vigía* lo compare con las noticias de hoy."
-        )
-        return
-
-    if not ticker:
-        st.warning("Por favor ingrese un símbolo válido (ej. NVDA, NU, DIS).")
-        return
-
-    try:
-        # FASE 1: Agente Arqueólogo
-        with st.status(f"🕵️‍♂️ Agente Arqueólogo excavando {anos_historia} años de historia en {ticker}...", expanded=True) as status:
-            st.write("Descargando series de precios, S&P 500, VIX y Bonos del Tesoro a 10 años...")
-            base_historica = obtener_memoria_historica_cacheada(ticker, anos_historia)
-            st.write(f"Se aislaron y vectorizaron **{len(base_historica)} choques estadísticos extremos**.")
-
-            # FASE 2: Agente Vigía + Comparador + Estratega
-            st.write("📡 Agente Vigía capturando titulares en vivo y filtrando catalizadores con Groq...")
-            vigia = AgenteVigíaComparador()
-            resultado = vigia.analizar_y_comparar(ticker, base_historica)
-            status.update(label="✅ Análisis Multi-Agente completado con éxito", state="complete", expanded=False)
-
-        macro = resultado["macro"]
-        diag = resultado["diagnostico_noticias"]
-        probs = resultado["metricas_probabilidad"]
-        analogos = resultado["top_analogos"]
-
-        st.divider()
-
-        # BLOQUE 1: Contexto en Vivo (Agente Vigía)
-        st.subheader(f"📡 Pulso Actual del Mercado: {ticker}")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Precio Actual", f"${macro['precio_actual']}", f"{macro['variacion_1d_%']}%")
-        m2.metric("Sentimiento Noticias", diag.get("sentimiento_general", "N/A"), f"Impacto: {diag.get('puntaje_impacto', 0)}/10")
-        m3.metric("VIX (Miedo)", f"{macro['vix_actual']}", f"SPY: {macro['spy_var_1d_%']}%")
-        m4.metric("Bono 10Y (^TNX)", f"{macro['bono_10y_%']}%")
-
-        st.info(f"**Resumen del Agente Vigía:** {diag.get('resumen_ejecutivo', '')}")
-
-        with st.expander("📰 Ver titulares analizados y catalizadores detectados hoy"):
-            c_cat, c_rie = st.columns(2)
-            with c_cat:
-                st.markdown("**Catalizadores Clave:**")
-                for c in diag.get("catalizadores_clave", []):
-                    st.markdown(f"- {c}")
-            with c_rie:
-                st.markdown("**Factores de Riesgo Macro:**")
-                for r in diag.get("factores_riesgo_macro", []):
-                    st.markdown(f"- {r}")
-            st.markdown("**Titulares recientes procesados:**")
-            for t in resultado["titulares"]:
-                st.caption(f"• {t}")
-
-        st.divider()
-
-        # BLOQUE 2: Probabilidades Empíricas basadas en Análogos Históricos
-        st.subheader("📊 Proyección Probabilística (Basada en los 4 Análogos Más Cercanos)")
-        p1, p2, p3, p4 = st.columns(4)
-        p1.metric("Prob. Subida (5 Días)", f"{probs['prob_subida_5d']}%")
-        p2.metric("Prob. Subida (15 Días)", f"{probs['prob_subida_15d']}%", f"Retorno prom: {probs['retorno_esp_15d']}%")
-        p3.metric("Prob. Subida (30 Días)", f"{probs['prob_subida_30d']}%", f"Retorno prom: {probs['retorno_esp_30d']}%")
-        p4.metric("Similitud Máxima", f"{analogos[0]['similitud_%']}%", f"Ref: {analogos[0]['fecha']}")
-
-        # BLOQUE 3: Veredicto del Agente Estratega
-        st.subheader("🎯 Tesis del Agente Estratega (Cruce Histórico vs. Actualidad)")
-        st.markdown(resultado["tesis_final"])
-
-        st.divider()
-
-        # BLOQUE 4: Tabla Comparativa de Eventos Históricos Similares
-        st.subheader("🏛️ Evidencia Histórica: Eventos Similares Detectados por el Agente Arqueólogo")
-        df_tabla = pd.DataFrame(analogos)[[
-            "fecha", "similitud_%", "categoria", "retorno_dia_%",
-            "post_5d_%", "post_15d_%", "post_30d_%", "vix", "catalizador"
-        ]]
-        df_tabla.columns = [
-            "Fecha", "Similitud %", "Categoría", "Choque Día %",
-            "Post 5D %", "Post 15D %", "Post 30D %", "VIX", "Catalizador Histórico"
-        ]
-        st.dataframe(df_tabla, use_container_width=True, hide_index=True)
-
-    except Exception as e:
-        st.error(f"Ocurrió un inconveniente durante la ejecución de los agentes: {e}")
-        st.caption("Verifique que GEMINI_API_KEY y GROQ_API_KEY estén correctamente guardadas en Streamlit Secrets.")
+import io
+from vista_agentes_ia import renderizar_pestana_agentes_ia
 
 
 # ==============================================================================
@@ -189,7 +59,7 @@ if "posiciones_ibkr" not in st.session_state:
 col_logo, col_status = st.columns([4, 1])
 with col_logo:
     st.title("⚡ OPTIONBOT PRO • IBKR & QUANT ENGINE")
-    st.caption("TradingView Live • Velas Japonesas (EMA 9/21, RSI, MACD) • Monte Carlo 500 Escenarios • Informe Fundamental")
+    st.caption("TradingView Live • Velas Japonesas (EMA 9/21, RSI, MACD) • Monte Carlo 500 Escenarios • Informe Fundamental • Agentes IA")
 with col_status:
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
@@ -202,6 +72,7 @@ if not ticker:
 intervalo = st.sidebar.selectbox("Temporalidad:", ["1d", "1h", "15m", "5m"], index=0)
 presupuesto_max = st.sidebar.number_input("Presupuesto Máx. Contrato (USD):", min_value=50, max_value=10000, value=300, step=50)
 umbral_confianza = st.sidebar.slider("Confianza Mínima IA (%):", min_value=50, max_value=99, value=97)
+
 
 # ==============================================================================
 # 2. FUNCIONES AUXILIARES Y MODELO CUANTITATIVO
@@ -221,6 +92,7 @@ def fmt_num(val, prefix="$", suffix=""):
         return f"{prefix}{val:,.2f}{suffix}"
     except Exception:
         return "N/D"
+
 
 def calcular_griegas_completas(S, K, T, sigma, tipo="call", r=0.045):
     if T <= 0 or sigma <= 0:
@@ -244,6 +116,7 @@ def calcular_griegas_completas(S, K, T, sigma, tipo="call", r=0.045):
         "delta": round(delta, 3), "gamma": round(gamma, 4),
         "theta": round(theta, 3), "vega": round(vega, 3), "rho": round(rho, 4)
     }
+
 
 @st.cache_data(ttl=300)
 def cargar_datos_y_modelo(symbol, inter):
@@ -333,6 +206,7 @@ def cargar_datos_y_modelo(symbol, inter):
         insiders_limpios = []
 
     return df_diario, df_velas, prob_call, info, noticias_limpias, insiders_limpios
+
 
 PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
 <html lang="es">
@@ -575,7 +449,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
           <ul>
             <li><b>Rango anual:</b> El activo cotiza entre un soporte anual de <b>__LOW_52__</b> y una resistencia máxima de <b>__HIGH_52__</b>.</li>
             <li><b>Objetivo institucional:</b> El consenso de analistas proyecta un valor razonable medio de <b>__TARGET_MEAN__</b> (máximo estimado en <b>__TARGET_HIGH__</b>).</li>
-            <li><b>Sincronización multi-pestaña:</b> Puede contrastar estos niveles fundamentales con el gráfico interactivo de TradingView (Pestaña 1) y la proyección Monte Carlo (Pestaña 2).</li>
+            <li><b>Sincronización multi-pestaña:</b> Puede contrastar estos niveles fundamentales con el gráfico interactivo de TradingView (Pestaña 1), Monte Carlo (Pestaña 2) y los Agentes IA (Pestaña 7).</li>
           </ul>
         </div>
       </div>
@@ -621,6 +495,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
   </footer>
 </body>
 </html>'''
+
 
 def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders):
     nombre_empresa = html.escape(str(info.get("longName") or info.get("shortName") or symbol))
@@ -736,6 +611,7 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
         resultado = resultado.replace(k, str(v))
     return resultado
 
+
 # ==============================================================================
 # 3. EJECUCIÓN PRINCIPAL
 # ==============================================================================
@@ -780,16 +656,18 @@ if bot_activo and len(df_velas) >= 3:
     elif rsi_actual > 72:
         st.warning(f"◆ **SOBRECOMPRA ({ticker})**: RSI {rsi_actual:.1f} — Corrección probable")
 
+
 # ==============================================================================
 # 4. NAVEGACIÓN POR PESTAÑAS
 # ==============================================================================
-t_chart, t_mc, t_options, t_ibkr, t_sec, t_reporte = st.tabs([
+t_chart, t_mc, t_options, t_ibkr, t_sec, t_reporte, t_agentes = st.tabs([
     "📊 TradingView & Técnico",
     "🔮 Monte Carlo (500 Futuros)",
     "📈 Cadena Opciones (CALL / PUT)",
     "🏦 IBKR & Posiciones",
     "🛡️ Seguridad & Webhook",
-    f"🏢 Informe Fundamental ({ticker})"
+    f"🏢 Informe Fundamental ({ticker})",
+    f"🧠 Agentes IA ({ticker})"
 ])
 
 # --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
@@ -1009,3 +887,7 @@ with t_reporte:
         insiders=insiders_empresa
     )
     components.html(html_dinamico, height=2200, scrolling=True)
+
+# --- TAB 7: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
+with t_agentes:
+    renderizar_pestana_agentes_ia(ticker_default=ticker)
