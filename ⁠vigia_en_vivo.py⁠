@@ -6,15 +6,12 @@ from datetime import datetime
 import yfinance as yf
 from agente_arqueologo import AgenteArqueologo
 from agente_vigia import AgenteVigíaComparador
+from agente_estructura import AgenteEstructuraMercado
 
 ANOS_HISTORIA = 12
 
 
 def cargar_watchlist_dinamica() -> list[str]:
-    """
-    Lee exclusivamente los tickers que el usuario haya digitado y guardado
-    desde Streamlit (watchlist.json) o desde el disparo manual en GitHub Actions.
-    """
     manual = os.environ.get("MANUAL_TICKERS", "").strip()
     if manual:
         return [t.strip().upper() for t in manual.split(",") if t.strip()]
@@ -33,7 +30,7 @@ def enviar_whatsapp(mensaje: str) -> bool:
     apikey = os.environ.get("WHATSAPP_APIKEY", "").strip()
 
     if not telefono or not apikey:
-        print("⚠️ Secretos de WhatsApp no configurados. Mensaje:")
+        print("⚠️ Canal de WhatsApp pendiente de configurar. Reporte generado:")
         print(mensaje)
         return False
 
@@ -50,9 +47,9 @@ def enviar_whatsapp(mensaje: str) -> bool:
 
 
 def calcular_pulso_tecnico(ticker: str) -> dict:
-    df = yf.Ticker(ticker).history(period="3mo", interval="1d")
-    if df.empty or len(df) < 25:
-        return {"senal": "NEUTRAL", "rsi": 50.0}
+    df = yf.Ticker(ticker).history(period="1y", interval="1d").dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+    if df.empty or len(df) < 35:
+        return {"senal": "NEUTRAL", "rsi": 50.0, "df": df}
 
     df["EMA9"] = df["Close"].ewm(span=9, adjust=False).mean()
     df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
@@ -74,7 +71,29 @@ def calcular_pulso_tecnico(ticker: str) -> dict:
     else:
         senal = "TENDENCIA BAJISTA"
 
-    return {"senal": senal, "rsi": round(rsi_act, 1)}
+    return {"senal": senal, "rsi": round(rsi_act, 1), "df": df}
+
+
+def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, resistencia: float) -> str:
+    """Lee el precio extendido (pre-market) y genera alerta si hay gap fuerte o ruptura de nivel."""
+    try:
+        tk = yf.Ticker(ticker)
+        df_ext = tk.history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
+        if df_ext.empty or cierre_ant <= 0:
+            return "Sin movimiento pre-market"
+        precio_pre = float(df_ext["Close"].iloc[-1])
+        gap_pct = ((precio_pre - cierre_ant) / cierre_ant) * 100.0
+
+        nota = f"${precio_pre:.2f} ({gap_pct:+.2f}%)"
+        if resistencia > 0 and cierre_ant <= resistencia < precio_pre:
+            nota += f" 🚨 ROMPE RESISTENCIA ${resistencia:.2f}"
+        elif soporte > 0 and cierre_ant >= soporte > precio_pre:
+            nota += f" 🚨 PIERDE SOPORTE ${soporte:.2f}"
+        elif abs(gap_pct) >= 1.5:
+            nota += " ⚡ GAP FUERTE"
+        return nota
+    except Exception:
+        return "N/D"
 
 
 def ejecutar_barrido_autonomo():
@@ -86,15 +105,18 @@ def ejecutar_barrido_autonomo():
     print(f"🚀 Vigilando tickers elegidos por el usuario: {watchlist}")
     arqueologo = AgenteArqueologo()
     vigia = AgenteVigíaComparador()
+    experto_smc = AgenteEstructuraMercado()
 
     lineas_reporte = [
-        f"⚡ *OPTIONBOT PRO • RADAR IA*",
+        f"⚡ *OPTIONBOT PRO • RADAR ESTRUCTURAL & IA*",
         f"🕒 {datetime.now().strftime('%d/%m/%Y %H:%M')} | Activos: {', '.join(watchlist)}\n"
     ]
 
     for ticker in watchlist:
         try:
             pulso = calcular_pulso_tecnico(ticker)
+            est_smc = experto_smc.analizar_estructura(ticker, pulso["df"])
+
             df_choques, datos_completos = arqueologo.escanear_choques_historicos(
                 ticker=ticker, anos=ANOS_HISTORIA, top_n=8
             )
@@ -107,14 +129,22 @@ def ejecutar_barrido_autonomo():
             diag = res["diagnostico_noticias"]
             probs = res["metricas_probabilidad"]
             top1 = res["top_analogos"][0]
+            info_pre = obtener_pulso_premercado(
+                ticker=ticker,
+                cierre_ant=macro["precio_actual"],
+                soporte=est_smc["soporte_clave"],
+                resistencia=est_smc["resistencia_clave"],
+            )
 
             bloque = (
-                f"📌 *{ticker}* | ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
+                f"📌 *{ticker}* | Cierre: ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
+                f"• Pre-Mercado: *{info_pre}*\n"
+                f"• Estructura SMC: *{est_smc['estado_estructura']}*\n"
+                f"• Niveles: Soporte ${est_smc['soporte_clave']} | Resist. ${est_smc['resistencia_clave']} ({est_smc['ruptura_nivel']})\n"
                 f"• Técnico: {pulso['senal']} | RSI: {pulso['rsi']}\n"
                 f"• Sentimiento: {diag.get('sentimiento_general')} (Imp: {diag.get('puntaje_impacto')}/10)\n"
                 f"• Prob. Subida: 5D: *{probs['prob_subida_5d']}%* | 15D: *{probs['prob_subida_15d']}%* | 30D: *{probs['prob_subida_30d']}%*\n"
                 f"• Análogo #1: {top1['fecha']} ({top1['similitud_%']}% sim.)\n"
-                f"• Clave: {diag.get('resumen_ejecutivo', '')[:130]}...\n"
             )
             lineas_reporte.append(bloque)
         except Exception as e:
