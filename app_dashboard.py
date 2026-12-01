@@ -1,3 +1,4 @@
+
 import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
@@ -11,6 +12,7 @@ from sklearn.calibration import CalibratedClassifierCV
 from datetime import datetime
 import html
 import io
+import os
 import json
 import base64
 import urllib.request
@@ -20,6 +22,86 @@ from selector_opciones import (
     calcular_iv_rank,
     seleccionar_top5_contratos,
 )
+from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
+
+
+def obtener_datos_premercado(symbol: str, cierre_anterior: float, soporte_clave: float, resistencia_clave: float) -> dict:
+    """
+    Consulta cotización extendida (Pre-Market / Post-Market) y detecta si hay un Gap
+    significativo o ruptura anticipada de soportes/resistencias antes de abrir la bolsa.
+    """
+    try:
+        activo = yf.Ticker(symbol)
+        fast = activo.fast_info
+        precio_ext = None
+        sesion = "MERCADO REGULAR"
+
+        # Intentar leer precio pre-market desde info o velas intradía con prepost=True
+        df_ext = activo.history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
+        if not df_ext.empty:
+            precio_ext = float(df_ext["Close"].iloc[-1])
+
+        info_raw = {}
+        try:
+            info_raw = activo.info or {}
+        except Exception:
+            info_raw = {}
+
+        pre_price = info_raw.get("preMarketPrice")
+        post_price = info_raw.get("postMarketPrice")
+        market_state = str(info_raw.get("marketState") or "").upper()
+
+        if pre_price and float(pre_price) > 0:
+            precio_ext = float(pre_price)
+            sesion = "PRE-MERCADO (EN VIVO)"
+        elif market_state == "PRE" and precio_ext:
+            sesion = "PRE-MERCADO (EN VIVO)"
+        elif post_price and float(post_price) > 0 and market_state in ["POST", "CLOSED"]:
+            precio_ext = float(post_price)
+            sesion = "EXTENDIDO (POST/PRE)"
+        elif precio_ext:
+            sesion = "ÚLTIMO EXTENDIDO"
+
+        if not precio_ext or cierre_anterior <= 0:
+            return {"disponible": False}
+
+        gap_usd = precio_ext - cierre_anterior
+        gap_pct = (gap_usd / cierre_anterior) * 100.0
+
+        alerta_pre = None
+        nivel_alerta = "INFO"
+
+        if resistencia_clave > 0 and cierre_anterior <= resistencia_clave < precio_ext:
+            nivel_alerta = "ALCISTA"
+            alerta_pre = (
+                f"🚨 ALERTA PRE-MERCADO ({symbol}): Cotizando a ${precio_ext:.2f} ({gap_pct:+.2f}%), "
+                f"ROMPIENDO AL ALZA la resistencia clave de ${resistencia_clave:.2f} antes de abrir la bolsa. ¡Atento a apertura CALL!"
+            )
+        elif soporte_clave > 0 and cierre_anterior >= soporte_clave > precio_ext:
+            nivel_alerta = "BAJISTA"
+            alerta_pre = (
+                f"🚨 ALERTA PRE-MERCADO ({symbol}): Cotizando a ${precio_ext:.2f} ({gap_pct:+.2f}%), "
+                f"PERDIENDO A LA BAJA el soporte clave de ${soporte_clave:.2f} antes de abrir la bolsa. ¡Atento a apertura PUT!"
+            )
+        elif abs(gap_pct) >= 1.5:
+            nivel_alerta = "ALCISTA" if gap_pct > 0 else "BAJISTA"
+            direccion = "GAP ALCISTA" if gap_pct > 0 else "GAP BAJISTA"
+            alerta_pre = (
+                f"⚡ MOVIMIENTO FUERTE PRE-MERCADO ({symbol}): {direccion} de {gap_pct:+.2f}% (${gap_usd:+.2f}) "
+                f"hasta ${precio_ext:.2f}. Revisar catalizador en Agentes IA antes de las 9:30 AM."
+            )
+
+        return {
+            "disponible": True,
+            "sesion": sesion,
+            "precio_pre": round(precio_ext, 2),
+            "gap_usd": round(gap_usd, 2),
+            "gap_pct": round(gap_pct, 2),
+            "alerta_pre": alerta_pre,
+            "nivel_alerta": nivel_alerta,
+        }
+    except Exception:
+        return {"disponible": False}
 
 
 # ==============================================================================
@@ -60,6 +142,14 @@ st.markdown("""
 if "inteligencia_ia" not in st.session_state:
     st.session_state["inteligencia_ia"] = {}
 
+if "contrato_simulador" not in st.session_state:
+    st.session_state["contrato_simulador"] = {}
+
+# Inyectar claves de Streamlit Secrets al entorno para los Agentes IA
+for clave_sec in ["GEMINI_API_KEY", "GROQ_API_KEY"]:
+    if clave_sec in st.secrets and not os.environ.get(clave_sec):
+        os.environ[clave_sec] = str(st.secrets[clave_sec])
+
 
 def sincronizar_watchlist_github(lista_tickers: list[str]) -> bool:
     gh_token = st.secrets.get("GITHUB_TOKEN", "")
@@ -96,11 +186,11 @@ def sincronizar_watchlist_github(lista_tickers: list[str]) -> bool:
 col_logo, col_status = st.columns([4, 1])
 with col_logo:
     st.title("⚡ OPTIONBOT PRO • QUANT & OPTIONS ENGINE")
-    st.caption("TradingView Live • Agentes IA Históricos • Payoff & Campana IA • Selector Opciones • Fundamentales")
+    st.caption("TradingView Live • Agente Estructura & SMC • Agentes IA Históricos • Payoff & Campana IA • Selector Opciones")
 with col_status:
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
-# --- BARRA LATERAL: BÚSQUEDA DE TICKER Y WATCHLIST 24/7 ---
+# --- BARRA LATERAL: BÚSQUEDA DE TICKER, WATCHLIST 24/7 Y GESTIÓN DE RIESGO ---
 st.sidebar.header("⚙️ Control de Activo")
 ticker = st.sidebar.text_input("Buscar Ticker (ej. NU, DIS, TSLA, SPY, MELI):", value="NU").strip().upper()
 if not ticker:
@@ -131,6 +221,11 @@ if wl_guardada:
 st.sidebar.divider()
 intervalo = st.sidebar.selectbox("Temporalidad:", ["1d", "1h", "15m", "5m"], index=0)
 presupuesto_max = st.sidebar.number_input("Presupuesto Máx. Contrato (USD):", min_value=50, max_value=10000, value=300, step=50)
+
+st.sidebar.divider()
+st.sidebar.subheader("🛡️ Gestión de Capital")
+capital_cuenta = st.sidebar.number_input("Capital de Cuenta (USD):", min_value=500, max_value=1000000, value=5000, step=500)
+riesgo_operacion_pct = st.sidebar.slider("Riesgo Máx. por Operación (%):", min_value=1.0, max_value=10.0, value=2.0, step=0.5)
 umbral_confianza = st.sidebar.slider("Confianza Mínima IA (%):", min_value=50, max_value=99, value=97)
 
 
@@ -269,6 +364,12 @@ def cargar_datos_y_modelo(symbol, inter):
         insiders_limpios = []
 
     return df_diario, df_velas, prob_call, info, noticias_limpias, insiders_limpios
+
+
+@st.cache_data(ttl=300)
+def ejecutar_agente_estructura_cache(symbol: str, df_base: pd.DataFrame) -> dict:
+    agente = AgenteEstructuraMercado()
+    return agente.analizar_estructura(symbol, df_base)
 
 
 PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
@@ -676,14 +777,16 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
 
 
 # ==============================================================================
-# 3. EJECUCIÓN PRINCIPAL
+# 3. EJECUCIÓN PRINCIPAL & AGENTE EXPERTO EN ESTRUCTURA
 # ==============================================================================
-with st.spinner(f"Analizando datos en vivo y fundamentales de {ticker} ({intervalo})..."):
+with st.spinner(f"Analizando datos en vivo, estructura SMC y fundamentales de {ticker} ({intervalo})..."):
     df_diario, df_velas, prob_call, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
 
 if df_diario is None or df_velas is None or df_velas.empty:
     st.error(f"❌ No se encontraron datos para el ticker **'{ticker}'**. Verifique que el símbolo exista (ej. AAPL, NU, DIS, SPY).")
     st.stop()
+
+est_smc = ejecutar_agente_estructura_cache(ticker, df_diario)
 
 prob_put = 1.0 - prob_call
 ultima_vela = df_velas.dropna(subset=['Close', 'Open', 'High', 'Low']).iloc[-1]
@@ -698,28 +801,42 @@ cambio_pct = (cambio / apertura) * 100 if apertura != 0 else 0.0
 rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dropna().empty else 50.0
 macd_actual = float(df_velas['MACD'].dropna().iloc[-1]) if not df_velas['MACD'].dropna().empty else 0.0
 
-# Fila de métricas superiores
-m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
-m1.metric("ÚLTIMO CIERRE", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
-m2.metric("MÁX / MÍN", f"${maximo:.2f} / ${minimo:.2f}")
-m3.metric("VOLUMEN", f"{volumen/1e6:.2f}M")
-m4.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
-m5.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
-m6.metric("RSI (14)", f"{rsi_actual:.1f}")
-m7.metric("MACD", f"{macd_actual:.3f}")
+pre_mkt = obtener_datos_premercado(
+    symbol=ticker,
+    cierre_anterior=precio_actual,
+    soporte_clave=est_smc["soporte_clave"],
+    resistencia_clave=est_smc["resistencia_clave"],
+)
 
-# Alertas de cambio de tendencia
-if bot_activo and len(df_velas) >= 3:
-    e9_prev, e21_prev = df_velas['EMA9'].iloc[-3], df_velas['EMA21'].iloc[-3]
-    e9_curr, e21_curr = df_velas['EMA9'].iloc[-1], df_velas['EMA21'].iloc[-1]
-    if e9_prev < e21_prev and e9_curr > e21_curr and rsi_actual < 65:
-        st.success(f"▲ **ALCISTA ({ticker})**: Cruce EMA9 > EMA21 — Posible CALL | Confianza IA: {prob_call*100:.1f}%")
-    elif e9_prev > e21_prev and e9_curr < e21_curr and rsi_actual > 35:
-        st.error(f"▼ **BAJISTA ({ticker})**: Cruce EMA9 < EMA21 — Posible PUT | Confianza IA: {prob_put*100:.1f}%")
-    elif rsi_actual < 28:
-        st.warning(f"◆ **SOBREVENTA ({ticker})**: RSI {rsi_actual:.1f} — Rebote probable")
-    elif rsi_actual > 72:
-        st.warning(f"◆ **SOBRECOMPRA ({ticker})**: RSI {rsi_actual:.1f} — Corrección probable")
+# Fila de métricas superiores (incluye Pre-Mercado en vivo)
+m1, m2, m3, m4, m5, m6, m7, m8 = st.columns(8)
+m1.metric("ÚLTIMO CIERRE", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
+if pre_mkt.get("disponible"):
+    m2.metric("PRE-MERCADO", f"${pre_mkt['precio_pre']:.2f}", f"{pre_mkt['gap_usd']:+.2f} ({pre_mkt['gap_pct']:+.2f}%)")
+else:
+    m2.metric("PRE-MERCADO", "Sin datos", "Esperando 4:00 AM")
+m3.metric("SOPORTE / RESIST.", f"${est_smc['soporte_clave']} / ${est_smc['resistencia_clave']}")
+m4.metric("VOLUMEN", f"{volumen/1e6:.2f}M", f"{est_smc['volumen_relativo']}x prom.")
+m5.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
+m6.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
+m7.metric("RSI (14)", f"{rsi_actual:.1f}")
+m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
+
+# Banner Prioritario de Alerta Pre-Mercado (antes de abrir la bolsa)
+if bot_activo and pre_mkt.get("disponible") and pre_mkt.get("alerta_pre"):
+    if pre_mkt["nivel_alerta"] == "ALCISTA":
+        st.warning(pre_mkt["alerta_pre"])
+    else:
+        st.error(pre_mkt["alerta_pre"])
+
+# Banner de Alerta Estructural & Ruptura Soportes/Resistencias
+if bot_activo:
+    if est_smc["tipo_alerta"] == "ALCISTA":
+        st.success(f"**{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
+    elif est_smc["tipo_alerta"] == "BAJISTA":
+        st.error(f"**{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
+    else:
+        st.info(f"📐 **{est_smc['titular']}** | {est_smc['ruptura_nivel']} — *{est_smc['diagnostico_experto']}*")
 
 
 # ==============================================================================
@@ -771,11 +888,11 @@ with t_chart:
     """
     components.html(tv_html, height=530, scrolling=False)
 
-    st.subheader(f"📉 Motor Cuantitativo Interno ({ticker} · {intervalo})")
+    st.subheader(f"📉 Motor Cuantitativo & Niveles Institucionales ({ticker} · {intervalo})")
     fig = make_subplots(
         rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025,
         row_heights=[0.52, 0.14, 0.17, 0.17],
-        subplot_titles=(f"{ticker} · Velas + EMA 9/21", "Volumen", "RSI (14)", "MACD (12, 26, 9)")
+        subplot_titles=(f"{ticker} · Velas + EMA 9/21 + Soportes/Resistencias", "Volumen", "RSI (14)", "MACD (12, 26, 9)")
     )
     fig.add_trace(go.Candlestick(
         x=df_velas.index, open=df_velas['Open'], high=df_velas['High'],
@@ -784,6 +901,10 @@ with t_chart:
     ), row=1, col=1)
     fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA9'], line=dict(color='#00c8ff', width=1.4), name="EMA 9"), row=1, col=1)
     fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA21'], line=dict(color='#ffd23f', width=1.4), name="EMA 21"), row=1, col=1)
+
+    # Trazar Soporte y Resistencia Clave detectados por el Agente Estructural
+    fig.add_hline(y=est_smc["resistencia_clave"], line_dash="dash", line_color="#ff3d6b", annotation_text=f"Resistencia ${est_smc['resistencia_clave']}", row=1, col=1)
+    fig.add_hline(y=est_smc["soporte_clave"], line_dash="dash", line_color="#00e89a", annotation_text=f"Soporte ${est_smc['soporte_clave']}", row=1, col=1)
 
     colores_vol = ['#00e89a' if c >= o else '#ff3d6b' for c, o in zip(df_velas['Close'], df_velas['Open'])]
     fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Volume'], marker_color=colores_vol, name="Volumen", opacity=0.65), row=2, col=1)
@@ -807,39 +928,53 @@ with t_chart:
 with t_agentes:
     renderizar_pestana_agentes_ia(ticker_default=ticker)
 
-# --- TAB 3: SIMULADOR PAYOFF + CAMPANA DE PROBABILIDAD IA ---
+# --- TAB 3: SIMULADOR PAYOFF + CAMPANA IA + GESTIÓN DE POSICIÓN ---
 with t_payoff:
     st.subheader(f"🎯 Simulador Payoff & Campana de Probabilidad ({ticker} • Actual: ${precio_actual:.2f})")
     intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+    contrato_cargado = st.session_state["contrato_simulador"].get(ticker)
+
     vol_hist_anual = float(df_diario['Ret_1d'].dropna().std() * np.sqrt(252))
     vol_base = max(0.15, min(1.50, vol_hist_anual))
+
+    if contrato_cargado:
+        st.info(
+            f"🔗 **Contrato Real Cargado desde Cadena de Opciones:** **{contrato_cargado['tipo']} ${contrato_cargado['strike']}** "
+            f"| Vencimiento: **{contrato_cargado['vencimiento']}** ({contrato_cargado['dias']} días) | Prima: **${contrato_cargado['prima']:.2f}**"
+        )
+        vol_base = max(0.15, min(2.0, contrato_cargado.get("iv", vol_base)))
 
     sesgo_default = 0.0
     if intel_ticker:
         sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
-        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada automáticamente con retorno esperado de análogos ({sesgo_default:+.2f}%).")
+        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada con retorno esperado de análogos ({sesgo_default:+.2f}%).")
     else:
         st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
 
+    idx_tipo_default = 0
+    if contrato_cargado and contrato_cargado["tipo"] == "PUT":
+        idx_tipo_default = 1
+
     c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
     with c_p1:
-        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], horizontal=True)
+        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], index=idx_tipo_default, horizontal=True)
         es_call = "CALL" in tipo_sim
     with c_p2:
         paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
-        strike_default = round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
+        strike_default = contrato_cargado["strike"] if contrato_cargado else round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
         strike_sim = st.number_input(
             "Strike ($):",
-            min_value=max(0.5, round(precio_actual * 0.5, 1)),
-            max_value=round(precio_actual * 1.6, 1),
+            min_value=max(0.5, round(precio_actual * 0.4, 1)),
+            max_value=round(precio_actual * 1.8, 1),
             value=float(strike_default),
             step=paso_strike,
         )
     with c_p3:
-        prima_default = round(max(0.10, precio_actual * 0.045), 2)
-        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=100.0, value=prima_default, step=0.05)
+        prima_default = contrato_cargado["prima"] if contrato_cargado else round(max(0.10, precio_actual * 0.045), 2)
+        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05)
     with c_p4:
-        dias_sim = st.slider("Días al vencimiento:", min_value=3, max_value=60, value=21)
+        dias_default = contrato_cargado["dias"] if contrato_cargado else 21
+        dias_sim = st.slider("Días al vencimiento:", min_value=1, max_value=120, value=int(min(120, max(1, dias_default))))
     with c_p5:
         sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
 
@@ -853,11 +988,25 @@ with t_payoff:
     z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
     pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
 
-    k1, k2, k3, k4 = st.columns(4)
+    # Calculadora de Tamaño de Posición (Gestión de Riesgo)
+    costo_contrato_usd = prima_sim * 100.0
+    pos_riesgo = calcular_tamano_posicion(
+        capital_cuenta=capital_cuenta,
+        riesgo_pct=riesgo_operacion_pct,
+        costo_contrato_usd=costo_contrato_usd,
+        stop_loss_prima_pct=50.0,
+    )
+
+    k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Punto Equilibrio (Breakeven)", f"${breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
-    k2.metric("Riesgo Máximo (1 Contrato)", f"-${prima_sim * 100:,.2f}", "Limitado a la prima")
+    k2.metric("Costo 1 Contrato", f"${costo_contrato_usd:,.2f}", f"Presup: ${presupuesto_max}")
     k3.metric("Movimiento Esperado (±1σ)", f"±${sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
-    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol. Base: {vol_base*100:.1f}%")
+    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol: {vol_base*100:.1f}%")
+    k5.metric(
+        "Tamaño Sugerido (Riesgo)",
+        f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
+        f"Inv: ${pos_riesgo['inversion_total']:,.0f} (SL 50%: -${pos_riesgo['riesgo_real_usd']:,.0f})",
+    )
 
     min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
     max_p = precio_actual + sigma_dolares * 2.8
@@ -871,7 +1020,6 @@ with t_payoff:
 
     fig_payoff = make_subplots(specs=[[{"secondary_y": True}]])
 
-    # Campana de probabilidad en eje secundario
     fig_payoff.add_trace(
         go.Scatter(
             x=precios_x, y=densidad_campana, name="Campana Probabilidad IA",
@@ -880,8 +1028,6 @@ with t_payoff:
         ),
         secondary_y=True
     )
-
-    # Curva Payoff Pérdida / Ganancia
     fig_payoff.add_trace(
         go.Scatter(
             x=precios_x, y=pnl_neg, name="Zona Pérdida ($)",
@@ -899,15 +1045,12 @@ with t_payoff:
         secondary_y=False
     )
 
-    # Banda ±1 Sigma
     fig_payoff.add_vrect(
         x0=max(min_p, media_ia - sigma_dolares), x1=min(max_p, media_ia + sigma_dolares),
         fillcolor="rgba(0, 200, 255, 0.06)", layer="below", line_width=0,
         annotation_text="Zona ±1σ (68%)", annotation_position="top left",
         annotation_font=dict(color="#00c8ff", size=11)
     )
-
-    # Líneas verticales clave
     fig_payoff.add_vline(
         x=precio_actual, line_dash="dash", line_color="#ffffff", line_width=1.5,
         annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
@@ -930,7 +1073,7 @@ with t_payoff:
 
     st.plotly_chart(fig_payoff, use_container_width=True)
 
-# --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + IV RANK + CADENA DUAL ---
+# --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + PUENTE A PAYOFF + CADENA DUAL ---
 with t_options:
     activo = yf.Ticker(ticker)
     if activo.options:
@@ -978,6 +1121,30 @@ with t_options:
         st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
         if not df_top5.empty:
             st.dataframe(df_top5, use_container_width=True, hide_index=True)
+
+            # Puente de 1 clic hacia el Simulador Payoff & Campana IA
+            col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
+            with col_sel_c1:
+                opciones_top = [
+                    f"#{int(r['Rank'])} • {dir_sugerida} Strike ${r['Strike']} • Prima ${r['Prima ($)']:.2f} (Costo ${r['Costo Total ($)']:.0f})"
+                    for _, r in df_top5.iterrows()
+                ]
+                elegido_txt = st.selectbox("Seleccionar contrato Top 5 para simular su Payoff y Campana IA:", opciones_top)
+                idx_elegido = opciones_top.index(elegido_txt)
+                fila_elegida = df_top5.iloc[idx_elegido]
+            with col_sel_c2:
+                st.write("")
+                st.write("")
+                if st.button("🎯 Cargar en Simulador Payoff", use_container_width=True):
+                    st.session_state["contrato_simulador"][ticker] = {
+                        "tipo": dir_sugerida,
+                        "strike": float(fila_elegida["Strike"]),
+                        "prima": float(fila_elegida["Prima ($)"]),
+                        "vencimiento": venc_elegido,
+                        "dias": dias_venc,
+                        "iv": float(fila_elegida["IV (%)"]) / 100.0,
+                    }
+                    st.success(f"✅ Cargado {dir_sugerida} ${fila_elegida['Strike']}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
         else:
             st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
 
@@ -1029,4 +1196,4 @@ with t_reporte:
         noticias=noticias_empresa,
         insiders=insiders_empresa
     )
-    components.html(html_dinamico, height=2200, scrolling=True)
+    components.html(html_dinamico, height=2200, scrolling=T
