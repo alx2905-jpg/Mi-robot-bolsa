@@ -9,6 +9,7 @@ from scipy.stats import norm
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.calibration import CalibratedClassifierCV
 from datetime import datetime
+import time
 import html
 import io
 import os
@@ -24,19 +25,40 @@ from selector_opciones import (
 from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 
 
-def obtener_datos_premercado(symbol: str, cierre_anterior: float, soporte_clave: float, resistencia_clave: float) -> dict:
-    """
-    Consulta cotización extendida (Pre-Market / Post-Market) y detecta si hay un Gap
-    significativo o ruptura anticipada de soportes/resistencias antes de abrir la bolsa.
-    """
+def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clave: float, resistencia_clave: float) -> dict:
     try:
         activo = yf.Ticker(symbol)
-        precio_ext = None
-        sesion = "MERCADO REGULAR"
+        precio_vivo = None
+        cierre_prev_real = cierre_ayer
+        min_dia = None
+        max_dia = None
+        vol_dia = None
+        estado_sesion = "EN VIVO"
 
-        df_ext = activo.history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
-        if not df_ext.empty:
-            precio_ext = float(df_ext["Close"].iloc[-1])
+        try:
+            fi = activo.fast_info
+            if fi.get("last_price"):
+                precio_vivo = float(fi["last_price"])
+            if fi.get("previous_close"):
+                cierre_prev_real = float(fi["previous_close"])
+            if fi.get("day_low"):
+                min_dia = float(fi["day_low"])
+            if fi.get("day_high"):
+                max_dia = float(fi["day_high"])
+            if fi.get("last_volume"):
+                vol_dia = float(fi["last_volume"])
+        except Exception:
+            pass
+
+        df_1m = activo.history(period="1d", interval="1m", prepost=True).dropna(subset=["Close"])
+        if not df_1m.empty:
+            ultimo_1m = float(df_1m["Close"].iloc[-1])
+            if precio_vivo is None or precio_vivo <= 0:
+                precio_vivo = ultimo_1m
+            if min_dia is None:
+                min_dia = float(df_1m["Low"].min())
+            if max_dia is None:
+                max_dia = float(df_1m["High"].max())
 
         info_raw = {}
         try:
@@ -44,58 +66,65 @@ def obtener_datos_premercado(symbol: str, cierre_anterior: float, soporte_clave:
         except Exception:
             info_raw = {}
 
+        market_state = str(info_raw.get("marketState") or "").upper()
         pre_price = info_raw.get("preMarketPrice")
         post_price = info_raw.get("postMarketPrice")
-        market_state = str(info_raw.get("marketState") or "").upper()
 
-        if pre_price and float(pre_price) > 0:
-            precio_ext = float(pre_price)
-            sesion = "PRE-MERCADO (EN VIVO)"
-        elif market_state == "PRE" and precio_ext:
-            sesion = "PRE-MERCADO (EN VIVO)"
-        elif post_price and float(post_price) > 0 and market_state in ["POST", "CLOSED"]:
-            precio_ext = float(post_price)
-            sesion = "EXTENDIDO (POST/PRE)"
-        elif precio_ext:
-            sesion = "ÚLTIMO EXTENDIDO"
+        if market_state == "PRE":
+            estado_sesion = "PRE-MERCADO"
+            if pre_price and float(pre_price) > 0:
+                precio_vivo = float(pre_price)
+        elif market_state == "REGULAR":
+            estado_sesion = "🟢 MERCADO EN VIVO"
+        elif market_state in ["POST", "POSTPOST", "CLOSED"]:
+            estado_sesion = "EXTENDIDO / CIERRE"
+            if post_price and float(post_price) > 0:
+                precio_vivo = float(post_price)
+        else:
+            estado_sesion = "🟢 COTIZACIÓN EN VIVO"
 
-        if not precio_ext or cierre_anterior <= 0:
+        if not precio_vivo or cierre_prev_real <= 0:
             return {"disponible": False}
 
-        gap_usd = precio_ext - cierre_anterior
-        gap_pct = (gap_usd / cierre_anterior) * 100.0
+        var_usd = precio_vivo - cierre_prev_real
+        var_pct = (var_usd / cierre_prev_real) * 100.0
 
-        alerta_pre = None
+        alerta_sesion = None
         nivel_alerta = "INFO"
 
-        if resistencia_clave > 0 and cierre_anterior <= resistencia_clave < precio_ext:
+        if resistencia_clave > 0 and cierre_prev_real <= resistencia_clave < precio_vivo:
             nivel_alerta = "ALCISTA"
-            alerta_pre = (
-                f"🚨 ALERTA PRE-MERCADO ({symbol}): Cotizando a ${precio_ext:.2f} ({gap_pct:+.2f}%), "
-                f"ROMPIENDO AL ALZA la resistencia clave de ${resistencia_clave:.2f} antes de abrir la bolsa. ¡Atento a apertura CALL!"
+            alerta_sesion = (
+                f"🚨 ALERTA EN VIVO ({symbol}): Cotizando a ${precio_vivo:.2f} ({var_pct:+.2f}%), "
+                f"ROMPIENDO AL ALZA la resistencia clave de ${resistencia_clave:.2f}. ¡Atento a señal CALL!"
             )
-        elif soporte_clave > 0 and cierre_anterior >= soporte_clave > precio_ext:
+        elif soporte_clave > 0 and cierre_prev_real >= soporte_clave > precio_vivo:
             nivel_alerta = "BAJISTA"
-            alerta_pre = (
-                f"🚨 ALERTA PRE-MERCADO ({symbol}): Cotizando a ${precio_ext:.2f} ({gap_pct:+.2f}%), "
-                f"PERDIENDO A LA BAJA el soporte clave de ${soporte_clave:.2f} antes de abrir la bolsa. ¡Atento a apertura PUT!"
+            alerta_sesion = (
+                f"🚨 ALERTA EN VIVO ({symbol}): Cotizando a ${precio_vivo:.2f} ({var_pct:+.2f}%), "
+                f"PERDIENDO A LA BAJA el soporte clave de ${soporte_clave:.2f}. ¡Atento a señal PUT!"
             )
-        elif abs(gap_pct) >= 1.5:
-            nivel_alerta = "ALCISTA" if gap_pct > 0 else "BAJISTA"
-            direccion = "GAP ALCISTA" if gap_pct > 0 else "GAP BAJISTA"
-            alerta_pre = (
-                f"⚡ MOVIMIENTO FUERTE PRE-MERCADO ({symbol}): {direccion} de {gap_pct:+.2f}% (${gap_usd:+.2f}) "
-                f"hasta ${precio_ext:.2f}. Revisar catalizador en Agentes IA antes de las 9:30 AM."
+        elif abs(var_pct) >= 2.0:
+            nivel_alerta = "ALCISTA" if var_pct > 0 else "BAJISTA"
+            direccion = "IMPULSO ALCISTA" if var_pct > 0 else "CAÍDA FUERTE"
+            alerta_sesion = (
+                f"⚡ MOVIMIENTO FUERTE EN VIVO ({symbol}): {direccion} de {var_pct:+.2f}% (${var_usd:+.2f}) "
+                f"hasta ${precio_vivo:.2f} (Ayer:${cierre_prev_real:.2f})."
             )
 
         return {
             "disponible": True,
-            "sesion": sesion,
-            "precio_pre": round(precio_ext, 2),
-            "gap_usd": round(gap_usd, 2),
-            "gap_pct": round(gap_pct, 2),
-            "alerta_pre": alerta_pre,
+            "estado_sesion": estado_sesion,
+            "precio_vivo": round(precio_vivo, 2),
+            "cierre_ayer": round(cierre_prev_real, 2),
+            "var_usd": round(var_usd, 2),
+            "var_pct": round(var_pct, 2),
+            "min_dia": round(min_dia, 2) if min_dia else round(precio_vivo, 2),
+            "max_dia": round(max_dia, 2) if max_dia else round(precio_vivo, 2),
+            "vol_dia": vol_dia,
+            "alerta_sesion": alerta_sesion,
             "nivel_alerta": nivel_alerta,
+            "hora_lectura": datetime.now().strftime("%H:%M:%S"),
         }
     except Exception:
         return {"disponible": False}
@@ -178,12 +207,21 @@ def sincronizar_watchlist_github(lista_tickers: list[str]) -> bool:
         return False
 
 
-# --- HEADER ---
-col_logo, col_status = st.columns([4, 1])
+# --- HEADER CON CONTROLES EN TIEMPO REAL ---
+col_logo, col_ctrl1, col_ctrl2, col_status = st.columns([3.2, 1.1, 1.1, 1.1])
 with col_logo:
     st.title("⚡ OPTIONBOT PRO • QUANT & OPTIONS ENGINE")
-    st.caption("TradingView Live • Agente Estructura & SMC • Agentes IA Históricos • Payoff & Campana IA • Selector Opciones")
+    st.caption("Cotización Tiempo Real • TradingView • Agente Estructura SMC • Agentes IA • Payoff & Opciones")
+with col_ctrl1:
+    st.write("")
+    if st.button("🔄 Actualizar Ahora", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+with col_ctrl2:
+    st.write("")
+    auto_vivo = st.toggle("⏱️ En Vivo (30s)", value=False)
 with col_status:
+    st.write("")
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
 # --- BARRA LATERAL ---
@@ -270,7 +308,6 @@ def calcular_griegas_completas(S, K, T, sigma, tipo="call", r=0.045):
 
 
 def extraer_valor_numerico_fila(fila: pd.Series, palabras_clave: list[str], default: float = 0.0) -> float:
-    """Busca una columna que coincida con palabras_clave sin importar mayúsculas o símbolos."""
     for col in fila.index:
         c_low = str(col).lower()
         if any(pk in c_low for pk in palabras_clave):
@@ -285,7 +322,7 @@ def extraer_valor_numerico_fila(fila: pd.Series, palabras_clave: list[str], defa
     return default
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=60)
 def cargar_datos_y_modelo(symbol, inter):
     activo = yf.Ticker(symbol)
     df_diario = activo.history(period="2y", interval="1d").dropna(subset=['Close', 'Open', 'High', 'Low'])
@@ -378,7 +415,7 @@ def cargar_datos_y_modelo(symbol, inter):
     return df_diario, df_velas, prob_call, info, noticias_limpias, insiders_limpios
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=120)
 def ejecutar_agente_estructura_cache(symbol: str, df_base: pd.DataFrame) -> dict:
     agente = AgenteEstructuraMercado()
     return agente.analizar_estructura(symbol, df_base)
@@ -684,532 +721,3 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
 
     mcap = fmt_num(info.get("marketCap"))
     rev_growth = info.get("revenueGrowth")
-    rev_growth_str = f"{float(rev_growth)*100:+.1f}%" if isinstance(rev_growth, (int, float)) else "N/D"
-    rev_growth_cls = "positive" if isinstance(rev_growth, (int, float)) and float(rev_growth) >= 0 else "negative"
-
-    total_rev = fmt_num(info.get("totalRevenue"))
-    net_income = fmt_num(info.get("netIncomeToCommon"))
-    roe = info.get("returnOnEquity")
-    roe_str = f"{float(roe)*100:.1f}%" if isinstance(roe, (int, float)) else "N/D"
-    fwd_pe = f"{float(info.get('forwardPE')):.1f}x" if isinstance(info.get("forwardPE"), (int, float)) else "N/D"
-    trail_pe = f"{float(info.get('trailingPE')):.1f}x" if isinstance(info.get("trailingPE"), (int, float)) else "N/D"
-    eps_trail = f"${float(info.get('trailingEps')):.2f}" if isinstance(info.get("trailingEps"), (int, float)) else "N/D"
-    eps_fwd = f"${float(info.get('forwardEps')):.2f}" if isinstance(info.get("forwardEps"), (int, float)) else "N/D"
-    target_mean = f"${float(info.get('targetMeanPrice')):.2f}" if isinstance(info.get("targetMeanPrice"), (int, float)) else "N/D"
-    target_high = f"${float(info.get('targetHighPrice')):.2f}" if isinstance(info.get("targetHighPrice"), (int, float)) else "N/D"
-    target_low = f"${float(info.get('targetLowPrice')):.2f}" if isinstance(info.get("targetLowPrice"), (int, float)) else "N/D"
-    rec_key = html.escape(str(info.get("recommendationKey") or "HOLD").upper().replace("_", " "))
-
-    high_52 = float(info.get("fiftyTwoWeekHigh")) if isinstance(info.get("fiftyTwoWeekHigh"), (int, float)) else precio_act
-    low_52 = float(info.get("fiftyTwoWeekLow")) if isinstance(info.get("fiftyTwoWeekLow"), (int, float)) else precio_act
-    dist_ath = ((precio_act - high_52) / high_52) * 100 if high_52 else 0.0
-    dist_cls = "positive" if dist_ath >= -5 else "negative"
-
-    profit_margin = f"{float(info.get('profitMargins'))*100:.1f}%" if isinstance(info.get("profitMargins"), (int, float)) else "N/D"
-    op_margin = f"{float(info.get('operatingMargins'))*100:.1f}%" if isinstance(info.get("operatingMargins"), (int, float)) else "N/D"
-    total_cash = fmt_num(info.get("totalCash"))
-    total_debt = fmt_num(info.get("totalDebt"))
-    empleados = f"{int(info.get('fullTimeEmployees')):,}" if isinstance(info.get("fullTimeEmployees"), (int, float)) else "N/D"
-    pais = html.escape(str(info.get("country") or "Global"))
-
-    if noticias:
-        news_cards_html = ""
-        for n in noticias:
-            news_cards_html += (
-                f'<div class="news-card"><div>'
-                f'<div class="news-date">{n["prov"]} <span class="news-tag-res">• NOTICIA EN VIVO</span></div>'
-                f'<h3>{n["titulo"]}</h3><p>{n["resumen"]}...</p></div>'
-                f'<a href="{n["url"]}" target="_blank" class="news-link">Leer noticia 🡪</a></div>'
-            )
-    else:
-        news_cards_html = (
-            f'<div class="news-card"><div>'
-            f'<div class="news-date">MERCADO • {symbol}</div>'
-            f'<h3>Seguimiento corporativo de {nombre_empresa}</h3>'
-            f'<p>Consulte los comunicados oficiales de relación con inversores y presentaciones SEC para {symbol}.</p></div>'
-            f'<a href="https://finance.yahoo.com/quote/{symbol}/news" target="_blank" class="news-link">Ver noticias en Yahoo Finance 🡪</a></div>'
-        )
-
-    if insiders:
-        insider_html = ""
-        for ins in insiders:
-            t_low = ins["trans"].lower()
-            tag_cls = "tag-sell" if ("sale" in t_low or "sell" in t_low) else "tag-buy" if ("purchase" in t_low or "buy" in t_low) else "tag-neutral"
-            tag_txt = "VENTA" if tag_cls == "tag-sell" else "COMPRA" if tag_cls == "tag-buy" else "REGISTRO"
-            insider_html += (
-                f'<div class="flow-item"><div class="flow-item-top">'
-                f'<span class="flow-name">{ins["nombre"]}</span><span class="{tag_cls}">{tag_txt}</span></div>'
-                f'<div class="flow-details">{ins["trans"]} • Acciones: {ins["shares"]} ({ins["valor"]})</div></div>'
-            )
-    else:
-        insider_html = f'<div class="flow-empty">No se reportan transacciones recientes de directivos (Form 4) en los últimos días para <b>{symbol}</b>.</div>'
-
-    reemplazos = {
-        "__DOMINIO__": dominio,
-        "__SYMBOL__": symbol,
-        "__NOMBRE_EMPRESA__": nombre_empresa,
-        "__EXCHANGE__": exchange,
-        "__SECTOR__": sector,
-        "__INDUSTRIA__": industria,
-        "__RESUMEN__": resumen,
-        "__FECHA_HOY__": datetime.now().strftime("%d/%m/%Y"),
-        "__PRECIO_ACT__": f"${precio_act:.2f}",
-        "__REC_KEY__": rec_key,
-        "__MCAP__": mcap,
-        "__FWD_PE__": fwd_pe,
-        "__TRAIL_PE__": trail_pe,
-        "__REV_GROWTH_STR__": rev_growth_str,
-        "__REV_GROWTH_CLS__": rev_growth_cls,
-        "__TOTAL_REV__": total_rev,
-        "__NET_INCOME__": net_income,
-        "__ROE_STR__": roe_str,
-        "__DIST_ATH__": f"{dist_ath:.1f}%",
-        "__DIST_CLS__": dist_cls,
-        "__HIGH_52__": f"${high_52:.2f}",
-        "__LOW_52__": f"${low_52:.2f}",
-        "__PROFIT_MARGIN__": profit_margin,
-        "__OP_MARGIN__": op_margin,
-        "__TOTAL_CASH__": total_cash,
-        "__TOTAL_DEBT__": total_debt,
-        "__PAIS__": pais,
-        "__EMPLEADOS__": empleados,
-        "__EPS_TRAIL__": eps_trail,
-        "__EPS_FWD__": eps_fwd,
-        "__TARGET_MEAN__": target_mean,
-        "__TARGET_LOW__": target_low,
-        "__TARGET_HIGH__": target_high,
-        "__NEWS_CARDS_HTML__": news_cards_html,
-        "__INSIDER_HTML__": insider_html,
-    }
-
-    resultado = PLANTILLA_HTML_REPORTE
-    for k, v in reemplazos.items():
-        resultado = resultado.replace(k, str(v))
-    return resultado
-
-
-# ==============================================================================
-# 3. EJECUCIÓN PRINCIPAL & AGENTE EXPERTO EN ESTRUCTURA
-# ==============================================================================
-with st.spinner(f"Analizando datos en vivo, estructura SMC y fundamentales de {ticker} ({intervalo})..."):
-    df_diario, df_velas, prob_call, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
-
-if df_diario is None or df_velas is None or df_velas.empty:
-    st.error(f"❌ No se encontraron datos para el ticker **'{ticker}'**. Verifique que el símbolo exista (ej. AAPL, NU, DIS, SPY).")
-    st.stop()
-
-est_smc = ejecutar_agente_estructura_cache(ticker, df_diario)
-
-prob_put = 1.0 - prob_call
-ultima_vela = df_velas.dropna(subset=['Close', 'Open', 'High', 'Low']).iloc[-1]
-precio_actual = float(ultima_vela['Close'])
-apertura = float(ultima_vela['Open'])
-maximo = float(ultima_vela['High'])
-minimo = float(ultima_vela['Low'])
-vol_val = ultima_vela['Volume']
-volumen = float(vol_val) if pd.notna(vol_val) else 0.0
-cambio = precio_actual - apertura
-cambio_pct = (cambio / apertura) * 100 if apertura != 0 else 0.0
-rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dropna().empty else 50.0
-macd_actual = float(df_velas['MACD'].dropna().iloc[-1]) if not df_velas['MACD'].dropna().empty else 0.0
-
-pre_mkt = obtener_datos_premercado(
-    symbol=ticker,
-    cierre_anterior=precio_actual,
-    soporte_clave=est_smc["soporte_clave"],
-    resistencia_clave=est_smc["resistencia_clave"],
-)
-
-# Fila de métricas superiores (incluye Pre-Mercado en vivo)
-m1, m2, m3, m4, m5, m6, m7, m8 = st.columns(8)
-m1.metric("ÚLTIMO CIERRE", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
-if pre_mkt.get("disponible"):
-    m2.metric("PRE-MERCADO", f"${pre_mkt['precio_pre']:.2f}", f"{pre_mkt['gap_usd']:+.2f} ({pre_mkt['gap_pct']:+.2f}%)")
-else:
-    m2.metric("PRE-MERCADO", "Sin datos", "Esperando 4:00 AM")
-m3.metric("SOPORTE / RESIST.", f"${est_smc['soporte_clave']} / ${est_smc['resistencia_clave']}")
-m4.metric("VOLUMEN", f"{volumen/1e6:.2f}M", f"{est_smc['volumen_relativo']}x prom.")
-m5.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
-m6.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
-m7.metric("RSI (14)", f"{rsi_actual:.1f}")
-m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
-
-# Banner Prioritario de Alerta Pre-Mercado
-if bot_activo and pre_mkt.get("disponible") and pre_mkt.get("alerta_pre"):
-    if pre_mkt["nivel_alerta"] == "ALCISTA":
-        st.warning(pre_mkt["alerta_pre"])
-    else:
-        st.error(pre_mkt["alerta_pre"])
-
-# Banner de Alerta Estructural & Ruptura Soportes/Resistencias
-if bot_activo:
-    if est_smc["tipo_alerta"] == "ALCISTA":
-        st.success(f"**{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
-    elif est_smc["tipo_alerta"] == "BAJISTA":
-        st.error(f"**{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
-    else:
-        st.info(f"📐 **{est_smc['titular']}** | {est_smc['ruptura_nivel']} — *{est_smc['diagnostico_experto']}*")
-
-
-# ==============================================================================
-# 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
-# ==============================================================================
-t_chart, t_agentes, t_payoff, t_options, t_reporte = st.tabs([
-    "📊 TradingView & Técnico",
-    f"🧠 Agentes IA ({ticker})",
-    "🎯 Payoff & Campana IA",
-    "📈 Cadena Opciones (CALL / PUT)",
-    f"🏢 Informe Fundamental ({ticker})",
-])
-
-# --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
-with t_chart:
-    st.subheader(f"🌐 Gráfico Interactivo TradingView en Vivo ({ticker})")
-    tv_interval = "D" if intervalo == "1d" else "60" if intervalo == "1h" else "15" if intervalo == "15m" else "5"
-    tv_html = f"""
-    <!DOCTYPE html>
-    <html style="height:100%;margin:0;padding:0;">
-    <body style="height:100%;margin:0;padding:0;background:#060b12;overflow:hidden;">
-    <div class="tradingview-widget-container" style="height:520px;width:100%;">
-      <div class="tradingview-widget-container__widget" style="height:520px;width:100%;"></div>
-      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
-      {{
-        "autosize": false,
-        "width": "100%",
-        "height": 520,
-        "symbol": "{ticker}",
-        "interval": "{tv_interval}",
-        "timezone": "America/Bogota",
-        "theme": "dark",
-        "style": "1",
-        "locale": "es",
-        "backgroundColor": "#060b12",
-        "gridColor": "rgba(22, 34, 54, 0.5)",
-        "allow_symbol_change": true,
-        "calendar": false,
-        "studies": [
-          "STD;EMA",
-          "STD;RSI"
-        ],
-        "support_host": "https://www.tradingview.com"
-      }}
-      </script>
-    </div>
-    </body>
-    </html>
-    """
-    components.html(tv_html, height=530, scrolling=False)
-
-    st.subheader(f"📉 Motor Cuantitativo & Niveles Institucionales ({ticker} · {intervalo})")
-    fig = make_subplots(
-        rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025,
-        row_heights=[0.52, 0.14, 0.17, 0.17],
-        subplot_titles=(f"{ticker} · Velas + EMA 9/21 + Soportes/Resistencias", "Volumen", "RSI (14)", "MACD (12, 26, 9)")
-    )
-    fig.add_trace(go.Candlestick(
-        x=df_velas.index, open=df_velas['Open'], high=df_velas['High'],
-        low=df_velas['Low'], close=df_velas['Close'], name="Velas",
-        increasing_line_color='#00e89a', decreasing_line_color='#ff3d6b'
-    ), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA9'], line=dict(color='#00c8ff', width=1.4), name="EMA 9"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA21'], line=dict(color='#ffd23f', width=1.4), name="EMA 21"), row=1, col=1)
-
-    fig.add_hline(y=est_smc["resistencia_clave"], line_dash="dash", line_color="#ff3d6b", annotation_text=f"Resistencia ${est_smc['resistencia_clave']}", row=1, col=1)
-    fig.add_hline(y=est_smc["soporte_clave"], line_dash="dash", line_color="#00e89a", annotation_text=f"Soporte ${est_smc['soporte_clave']}", row=1, col=1)
-
-    colores_vol = ['#00e89a' if c >= o else '#ff3d6b' for c, o in zip(df_velas['Close'], df_velas['Open'])]
-    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Volume'], marker_color=colores_vol, name="Volumen", opacity=0.65), row=2, col=1)
-
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['RSI'], line=dict(color='#00c8ff', width=1.5), name="RSI"), row=3, col=1)
-    fig.add_hline(y=70, line_dash="dot", line_color="#ff3d6b", row=3, col=1)
-    fig.add_hline(y=30, line_dash="dot", line_color="#00e89a", row=3, col=1)
-
-    colores_macd = ['#00e89a' if v >= 0 else '#ff3d6b' for v in df_velas['Hist']]
-    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Hist'], marker_color=colores_macd, name="Hist MACD"), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['MACD'], line=dict(color='#00c8ff', width=1.3), name="MACD"), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['Signal'], line=dict(color='#ff8c42', width=1.2), name="Señal"), row=4, col=1)
-
-    fig.update_layout(
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10)
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-# --- TAB 2: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
-with t_agentes:
-    renderizar_pestana_agentes_ia(ticker_default=ticker)
-
-# --- TAB 3: SIMULADOR PAYOFF + CAMPANA IA + GESTIÓN DE POSICIÓN ---
-with t_payoff:
-    st.subheader(f"🎯 Simulador Payoff & Campana de Probabilidad ({ticker} • Actual: ${precio_actual:.2f})")
-    intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
-    contrato_cargado = st.session_state["contrato_simulador"].get(ticker)
-
-    vol_hist_anual = float(df_diario['Ret_1d'].dropna().std() * np.sqrt(252))
-    vol_base = max(0.15, min(1.50, vol_hist_anual))
-
-    if contrato_cargado:
-        st.info(
-            f"🔗 **Contrato Real Cargado desde Cadena de Opciones:** **{contrato_cargado['tipo']} ${contrato_cargado['strike']}** "
-            f"| Vencimiento: **{contrato_cargado['vencimiento']}** ({contrato_cargado['dias']} días) | Prima: **${contrato_cargado['prima']:.2f}**"
-        )
-        vol_base = max(0.15, min(2.0, contrato_cargado.get("iv", vol_base)))
-
-    sesgo_default = 0.0
-    if intel_ticker:
-        sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
-        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada con retorno esperado de análogos ({sesgo_default:+.2f}%).")
-    else:
-        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
-
-    idx_tipo_default = 0
-    if contrato_cargado and contrato_cargado["tipo"] == "PUT":
-        idx_tipo_default = 1
-
-    c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
-    with c_p1:
-        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], index=idx_tipo_default, horizontal=True)
-        es_call = "CALL" in tipo_sim
-    with c_p2:
-        paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
-        strike_default = contrato_cargado["strike"] if contrato_cargado else round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
-        strike_sim = st.number_input(
-            "Strike ($):",
-            min_value=max(0.5, round(precio_actual * 0.4, 1)),
-            max_value=round(precio_actual * 1.8, 1),
-            value=float(strike_default),
-            step=paso_strike,
-        )
-    with c_p3:
-        prima_default = contrato_cargado["prima"] if contrato_cargado else round(max(0.10, precio_actual * 0.045), 2)
-        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05)
-    with c_p4:
-        dias_default = contrato_cargado["dias"] if contrato_cargado else 21
-        dias_sim = st.slider("Días al vencimiento:", min_value=1, max_value=120, value=int(min(120, max(1, dias_default))))
-    with c_p5:
-        sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
-
-    T_sim = dias_sim / 365.0
-    sigma_dolares = precio_actual * vol_base * np.sqrt(T_sim)
-    media_ia = precio_actual * (1.0 + sesgo_sim / 100.0)
-    breakeven = strike_sim + prima_sim if es_call else strike_sim - prima_sim
-    dist_be_pct = ((breakeven - precio_actual) / precio_actual) * 100.0
-
-    z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
-    pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
-
-    costo_contrato_usd = prima_sim * 100.0
-    pos_riesgo = calcular_tamano_posicion(
-        capital_cuenta=capital_cuenta,
-        riesgo_pct=riesgo_operacion_pct,
-        costo_contrato_usd=costo_contrato_usd,
-        stop_loss_prima_pct=50.0,
-    )
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Punto Equilibrio (Breakeven)", f"${breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
-    k2.metric("Costo 1 Contrato", f"${costo_contrato_usd:,.2f}", f"Presup: ${presupuesto_max}")
-    k3.metric("Movimiento Esperado (±1σ)", f"±${sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
-    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol: {vol_base*100:.1f}%")
-    k5.metric(
-        "Tamaño Sugerido (Riesgo)",
-        f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
-        f"Inv: ${pos_riesgo['inversion_total']:,.0f} (SL 50%: -${pos_riesgo['riesgo_real_usd']:,.0f})",
-    )
-
-    min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
-    max_p = precio_actual + sigma_dolares * 2.8
-    precios_x = np.linspace(min_p, max_p, 180)
-    val_intr = np.maximum(0.0, precios_x - strike_sim) if es_call else np.maximum(0.0, strike_sim - precios_x)
-    pnl_neto = (val_intr - prima_sim) * 100.0
-
-    pnl_pos = np.where(pnl_neto >= 0, pnl_neto, np.nan)
-    pnl_neg = np.where(pnl_neto <= 0, pnl_neto, np.nan)
-    densidad_campana = norm.pdf(precios_x, loc=media_ia, scale=max(1e-6, sigma_dolares))
-
-    fig_payoff = make_subplots(specs=[[{"secondary_y": True}]])
-
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=densidad_campana, name="Campana Probabilidad IA",
-            mode="lines", fill="tozeroy", fillcolor="rgba(0, 200, 255, 0.14)",
-            line=dict(color="#00c8ff", width=2, dash="dot")
-        ),
-        secondary_y=True
-    )
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=pnl_neg, name="Zona Pérdida ($)",
-            mode="lines", fill="tozeroy", fillcolor="rgba(255, 61, 107, 0.22)",
-            line=dict(color="#ff3d6b", width=3)
-        ),
-        secondary_y=False
-    )
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=pnl_pos, name="Zona Ganancia ($)",
-            mode="lines", fill="tozeroy", fillcolor="rgba(0, 232, 154, 0.25)",
-            line=dict(color="#00e89a", width=3)
-        ),
-        secondary_y=False
-    )
-
-    fig_payoff.add_vrect(
-        x0=max(min_p, media_ia - sigma_dolares), x1=min(max_p, media_ia + sigma_dolares),
-        fillcolor="rgba(0, 200, 255, 0.06)", layer="below", line_width=0,
-        annotation_text="Zona ±1σ (68%)", annotation_position="top left",
-        annotation_font=dict(color="#00c8ff", size=11)
-    )
-    fig_payoff.add_vline(
-        x=precio_actual, line_dash="dash", line_color="#ffffff", line_width=1.5,
-        annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
-    )
-    fig_payoff.add_vline(
-        x=breakeven, line_dash="dot", line_color="#ffd23f", line_width=2,
-        annotation_text=f"Breakeven ${breakeven:.2f}", annotation_position="bottom right",
-        annotation_font=dict(color="#ffd23f")
-    )
-    fig_payoff.add_hline(y=0, line_color="#3a5570", line_width=1.2, secondary_y=False)
-
-    fig_payoff.update_layout(
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        height=470, margin=dict(l=15, r=15, t=35, b=15),
-        xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="$", gridcolor="#162236"),
-        legend=dict(orientation="h", y=-0.16)
-    )
-    fig_payoff.update_yaxes(title_text="Ganancia / Pérdida Neta (USD)", tickprefix="$", gridcolor="#162236", secondary_y=False)
-    fig_payoff.update_yaxes(showgrid=False, showticklabels=False, range=[0, float(np.max(densidad_campana)) * 1.2], secondary_y=True)
-
-    st.plotly_chart(fig_payoff, use_container_width=True)
-
-# --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + PUENTE A PAYOFF + CADENA DUAL ---
-with t_options:
-    activo = yf.Ticker(ticker)
-    if activo.options:
-        venc_elegido = st.selectbox("Fecha de Vencimiento:", activo.options[:10])
-        dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
-        T = dias_venc / 365.0
-
-        chain = activo.option_chain(venc_elegido)
-        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.85) & (chain.calls['strike'] <= precio_actual * 1.15)].copy()
-        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.85) & (chain.puts['strike'] <= precio_actual * 1.15)].copy()
-
-        iv_prom = float(pd.concat([calls['impliedVolatility'], puts['impliedVolatility']]).mean() * 100) if not calls.empty else 35.0
-        info_iv = calcular_iv_rank(df_diario, iv_prom)
-        info_earn = obtener_alerta_earnings(activo, venc_elegido)
-
-        r_col1, r_col2, r_col3 = st.columns(3)
-        r_col1.metric("IV Rank Estimado", f"{info_iv['iv_rank']}%", info_iv['estado'])
-        r_col2.metric("IV Promedio Cadena", f"{iv_prom:.1f}%", f"{dias_venc} días al venc.")
-        r_col3.metric(
-            "Próximo Reporte (Earnings)",
-            info_earn["fecha"],
-            "⚠️ RIESGO IV CRUSH" if info_earn["riesgo_iv_crush"] else "Sin reporte antes de venc."
-        )
-
-        if info_earn["riesgo_iv_crush"]:
-            st.error(
-                f"🚨 **ALERTA DE IV CRUSH:** {ticker} reporta resultados el **{info_earn['fecha']}** "
-                f"(antes del vencimiento {venc_elegido}). La volatilidad implícita caerá tras el reporte; "
-                f"considere *Debit/Credit Spreads* en lugar de compra directa."
-            )
-        else:
-            st.info(f"💡 **Estrategia de Volatilidad:** {info_iv['consejo']}")
-
-        intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
-        dir_sugerida, prob_comb, df_top5 = seleccionar_top5_contratos(
-            calls=calls,
-            puts=puts,
-            precio_actual=precio_actual,
-            T=T,
-            prob_call_rf=prob_call,
-            inteligencia_ia=intel_ticker,
-            presupuesto_max=presupuesto_max
-        )
-
-        st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
-        if not df_top5.empty:
-            st.dataframe(df_top5, use_container_width=True, hide_index=True)
-
-            # Puente dinámico de 1 clic hacia el Simulador Payoff & Campana IA
-            col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
-            with col_sel_c1:
-                opciones_top = []
-                datos_filas_top = []
-                for idx_f, (_, r_fila) in enumerate(df_top5.iterrows(), start=1):
-                    strike_v = extraer_valor_numerico_fila(r_fila, ["strike"], round(precio_actual, 1))
-                    prima_v = extraer_valor_numerico_fila(r_fila, ["prima", "mid", "precio", "ask"], 1.0)
-                    costo_v = extraer_valor_numerico_fila(r_fila, ["costo", "total"], prima_v * 100.0)
-                    iv_v = extraer_valor_numerico_fila(r_fila, ["iv"], 40.0)
-                    opciones_top.append(
-                        f"#{idx_f} • {dir_sugerida} Strike ${strike_v:.2f} • Prima ${prima_v:.2f} (Costo ${costo_v:.0f})"
-                    )
-                    datos_filas_top.append({"strike": strike_v, "prima": prima_v, "iv": iv_v})
-
-                elegido_txt = st.selectbox("Seleccionar contrato Top 5 para simular su Payoff y Campana IA:", opciones_top)
-                sel_datos = datos_filas_top[opciones_top.index(elegido_txt)]
-            with col_sel_c2:
-                st.write("")
-                st.write("")
-                if st.button("🎯 Cargar en Simulador Payoff", use_container_width=True):
-                    st.session_state["contrato_simulador"][ticker] = {
-                        "tipo": dir_sugerida,
-                        "strike": sel_datos["strike"],
-                        "prima": sel_datos["prima"],
-                        "vencimiento": venc_elegido,
-                        "dias": dias_venc,
-                        "iv": max(0.15, sel_datos["iv"] / 100.0),
-                    }
-                    st.success(f"✅ Cargado {dir_sugerida} ${sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
-        else:
-            st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
-
-        st.divider()
-        st.subheader(f"📋 Cadena Dual Completa CALL / PUT ({venc_elegido})")
-        merged = pd.merge(calls, puts, on="strike", suffixes=("_call", "_put")).sort_values("strike")
-        filas_dual = []
-        for _, r in merged.iterrows():
-            mid_c = round((r['bid_call'] + r['ask_call']) / 2, 2)
-            mid_p = round((r['bid_put'] + r['ask_put']) / 2, 2)
-            gc = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_call'], "call")
-            gp = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_put'], "put")
-
-            filas_dual.append({
-                "CALL OI": int(r['openInterest_call']) if pd.notna(r['openInterest_call']) else 0,
-                "CALL IV%": round(r['impliedVolatility_call'] * 100, 1),
-                "CALL Δ": gc['delta'],
-                "CALL Θ": gc['theta'],
-                "CALL $": mid_c,
-                "STRIKE": r['strike'],
-                "PUT $": mid_p,
-                "PUT Δ": gp['delta'],
-                "PUT Θ": gp['theta'],
-                "PUT IV%": round(r['impliedVolatility_put'] * 100, 1),
-                "PUT OI": int(r['openInterest_put']) if pd.notna(r['openInterest_put']) else 0,
-            })
-
-        df_dual = pd.DataFrame(filas_dual)
-        st.dataframe(df_dual, use_container_width=True, hide_index=True)
-
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            df_dual.to_excel(writer, index=False, sheet_name='Cadena_Dual')
-        st.download_button(
-            label="📥 Descargar Cadena Dual CALL/PUT en Excel (.xlsx)",
-            data=buffer.getvalue(),
-            file_name=f"Cadena_Opciones_{ticker}_{venc_elegido}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-    else:
-        st.info(f"El ticker **{ticker}** no dispone de cadena de opciones listada en Yahoo Finance.")
-
-# --- TAB 5: INFORME FUNDAMENTAL DINÁMICO ---
-with t_reporte:
-    html_dinamico = construir_informe_html_dinamico(
-        symbol=ticker,
-        precio_act=precio_actual,
-        info=info_empresa,
-        noticias=noticias_empresa,
-        insiders=insiders_empresa
-    )
-    components.html(html_dinamico, height=2200, scrolling=True)
