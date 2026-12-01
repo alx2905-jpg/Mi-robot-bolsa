@@ -269,6 +269,22 @@ def calcular_griegas_completas(S, K, T, sigma, tipo="call", r=0.045):
     }
 
 
+def extraer_valor_numerico_fila(fila: pd.Series, palabras_clave: list[str], default: float = 0.0) -> float:
+    """Busca una columna que coincida con palabras_clave sin importar mayúsculas o símbolos."""
+    for col in fila.index:
+        c_low = str(col).lower()
+        if any(pk in c_low for pk in palabras_clave):
+            val = fila[col]
+            if isinstance(val, (int, float, np.number)) and pd.notna(val):
+                return float(val)
+            txt = str(val).replace("$", "").replace("%", "").replace(",", "").strip()
+            try:
+                return float(txt)
+            except Exception:
+                continue
+    return default
+
+
 @st.cache_data(ttl=300)
 def cargar_datos_y_modelo(symbol, inter):
     activo = yf.Ticker(symbol)
@@ -1115,28 +1131,36 @@ with t_options:
         if not df_top5.empty:
             st.dataframe(df_top5, use_container_width=True, hide_index=True)
 
+            # Puente dinámico de 1 clic hacia el Simulador Payoff & Campana IA
             col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
             with col_sel_c1:
-                opciones_top = [
-                    f"#{int(r['Rank'])} • {dir_sugerida} Strike ${r['Strike']} • Prima ${r['Prima ($)']:.2f} (Costo ${r['Costo Total ($)']:.0f})"
-                    for _, r in df_top5.iterrows()
-                ]
+                opciones_top = []
+                datos_filas_top = []
+                for idx_f, (_, r_fila) in enumerate(df_top5.iterrows(), start=1):
+                    strike_v = extraer_valor_numerico_fila(r_fila, ["strike"], round(precio_actual, 1))
+                    prima_v = extraer_valor_numerico_fila(r_fila, ["prima", "mid", "precio", "ask"], 1.0)
+                    costo_v = extraer_valor_numerico_fila(r_fila, ["costo", "total"], prima_v * 100.0)
+                    iv_v = extraer_valor_numerico_fila(r_fila, ["iv"], 40.0)
+                    opciones_top.append(
+                        f"#{idx_f} • {dir_sugerida} Strike ${strike_v:.2f} • Prima ${prima_v:.2f} (Costo ${costo_v:.0f})"
+                    )
+                    datos_filas_top.append({"strike": strike_v, "prima": prima_v, "iv": iv_v})
+
                 elegido_txt = st.selectbox("Seleccionar contrato Top 5 para simular su Payoff y Campana IA:", opciones_top)
-                idx_elegido = opciones_top.index(elegido_txt)
-                fila_elegida = df_top5.iloc[idx_elegido]
+                sel_datos = datos_filas_top[opciones_top.index(elegido_txt)]
             with col_sel_c2:
                 st.write("")
                 st.write("")
                 if st.button("🎯 Cargar en Simulador Payoff", use_container_width=True):
                     st.session_state["contrato_simulador"][ticker] = {
                         "tipo": dir_sugerida,
-                        "strike": float(fila_elegida["Strike"]),
-                        "prima": float(fila_elegida["Prima ($)"]),
+                        "strike": sel_datos["strike"],
+                        "prima": sel_datos["prima"],
                         "vencimiento": venc_elegido,
                         "dias": dias_venc,
-                        "iv": float(fila_elegida["IV (%)"]) / 100.0,
+                        "iv": max(0.15, sel_datos["iv"] / 100.0),
                     }
-                    st.success(f"✅ Cargado {dir_sugerida} ${fila_elegida['Strike']}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
+                    st.success(f"✅ Cargado {dir_sugerida} ${sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
         else:
             st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
 
