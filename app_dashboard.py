@@ -31,11 +31,9 @@ def obtener_datos_premercado(symbol: str, cierre_anterior: float, soporte_clave:
     """
     try:
         activo = yf.Ticker(symbol)
-        fast = activo.fast_info
         precio_ext = None
         sesion = "MERCADO REGULAR"
 
-        # Intentar leer precio pre-market desde info o velas intradía con prepost=True
         df_ext = activo.history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
         if not df_ext.empty:
             precio_ext = float(df_ext["Close"].iloc[-1])
@@ -144,7 +142,6 @@ if "inteligencia_ia" not in st.session_state:
 if "contrato_simulador" not in st.session_state:
     st.session_state["contrato_simulador"] = {}
 
-# Inyectar claves de Streamlit Secrets al entorno para los Agentes IA
 for clave_sec in ["GEMINI_API_KEY", "GROQ_API_KEY"]:
     if clave_sec in st.secrets and not os.environ.get(clave_sec):
         os.environ[clave_sec] = str(st.secrets[clave_sec])
@@ -189,7 +186,7 @@ with col_logo:
 with col_status:
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
-# --- BARRA LATERAL: BÚSQUEDA DE TICKER, WATCHLIST 24/7 Y GESTIÓN DE RIESGO ---
+# --- BARRA LATERAL ---
 st.sidebar.header("⚙️ Control de Activo")
 ticker = st.sidebar.text_input("Buscar Ticker (ej. NU, DIS, TSLA, SPY, MELI):", value="NU").strip().upper()
 if not ticker:
@@ -821,7 +818,7 @@ m6.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%
 m7.metric("RSI (14)", f"{rsi_actual:.1f}")
 m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
 
-# Banner Prioritario de Alerta Pre-Mercado (antes de abrir la bolsa)
+# Banner Prioritario de Alerta Pre-Mercado
 if bot_activo and pre_mkt.get("disponible") and pre_mkt.get("alerta_pre"):
     if pre_mkt["nivel_alerta"] == "ALCISTA":
         st.warning(pre_mkt["alerta_pre"])
@@ -901,7 +898,6 @@ with t_chart:
     fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA9'], line=dict(color='#00c8ff', width=1.4), name="EMA 9"), row=1, col=1)
     fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA21'], line=dict(color='#ffd23f', width=1.4), name="EMA 21"), row=1, col=1)
 
-    # Trazar Soporte y Resistencia Clave detectados por el Agente Estructural
     fig.add_hline(y=est_smc["resistencia_clave"], line_dash="dash", line_color="#ff3d6b", annotation_text=f"Resistencia ${est_smc['resistencia_clave']}", row=1, col=1)
     fig.add_hline(y=est_smc["soporte_clave"], line_dash="dash", line_color="#00e89a", annotation_text=f"Soporte ${est_smc['soporte_clave']}", row=1, col=1)
 
@@ -977,7 +973,6 @@ with t_payoff:
     with c_p5:
         sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
 
-    # Cálculos matemáticos Payoff + Campana Normal
     T_sim = dias_sim / 365.0
     sigma_dolares = precio_actual * vol_base * np.sqrt(T_sim)
     media_ia = precio_actual * (1.0 + sesgo_sim / 100.0)
@@ -987,7 +982,6 @@ with t_payoff:
     z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
     pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
 
-    # Calculadora de Tamaño de Posición (Gestión de Riesgo)
     costo_contrato_usd = prima_sim * 100.0
     pos_riesgo = calcular_tamano_posicion(
         capital_cuenta=capital_cuenta,
@@ -1121,7 +1115,6 @@ with t_options:
         if not df_top5.empty:
             st.dataframe(df_top5, use_container_width=True, hide_index=True)
 
-            # Puente de 1 clic hacia el Simulador Payoff & Campana IA
             col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
             with col_sel_c1:
                 opciones_top = [
@@ -1195,4 +1188,4 @@ with t_reporte:
         noticias=noticias_empresa,
         insiders=insiders_empresa
     )
-    components.html(html_dinamico, height=2200, scrolling=T
+    components.html(html_dinamico, height=2200, scrolling=True)
