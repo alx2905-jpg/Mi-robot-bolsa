@@ -116,7 +116,7 @@ def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clav
             direccion = "IMPULSO ALCISTA" if var_pct > 0 else "CAÍDA FUERTE"
             alerta_sesion = (
                 f"⚡ MOVIMIENTO FUERTE EN VIVO ({symbol}): {direccion} de {var_pct:+.2f}% (${var_usd:+.2f}) "
-                f"hasta ${precio_vivo:.2f} (Ayer:${cierre_prev_real:.2f})."
+                f"hasta ${precio_vivo:.2f} (Ayer: ${cierre_prev_real:.2f})."
             )
 
         return {
@@ -1354,4 +1354,377 @@ with t_chart:
     fig.add_hline(y=30, line_dash="dot", line_color="#00e89a", row=3, col=1)
 
     colores_macd = ['#00e89a' if v >= 0 else '#ff3d6b' for v in df_velas['Hist']]
-    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas
+    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Hist'], marker_color=colores_macd, name="Hist MACD"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['MACD'], line=dict(color='#00c8ff', width=1.3), name="MACD"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['Signal'], line=dict(color='#ff8c42', width=1.2), name="Señal"), row=4, col=1)
+
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+        height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10)
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+# --- TAB 2: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
+with t_agentes:
+    renderizar_pestana_agentes_ia(ticker_default=ticker)
+
+# --- TAB 3: SIMULADOR PAYOFF + CAMPANA IA + GESTIÓN DE POSICIÓN ---
+with t_payoff:
+    st.subheader(f"🎯 Simulador Payoff & Campana de Probabilidad ({ticker} • En Vivo: ${precio_actual:.2f})")
+    intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+    contrato_cargado = st.session_state["contrato_simulador"].get(ticker)
+
+    vol_hist_anual = float(df_diario['Ret_1d'].dropna().std() * np.sqrt(252))
+    vol_base = max(0.15, min(1.50, vol_hist_anual))
+
+    if contrato_cargado:
+        st.info(
+            f"🔗 **Contrato Real Cargado desde Cadena de Opciones:** **{contrato_cargado['tipo']} ${contrato_cargado['strike']}** "
+            f"| Vencimiento: **{contrato_cargado['vencimiento']}** ({contrato_cargado['dias']} días) | Prima: **${contrato_cargado['prima']:.2f}**"
+        )
+        vol_base = max(0.15, min(2.0, contrato_cargado.get("iv", vol_base)))
+
+    sesgo_default = 0.0
+    if intel_ticker:
+        sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
+        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada con retorno esperado de análogos ({sesgo_default:+.2f}%).")
+    else:
+        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
+
+    idx_tipo_default = 0
+    if contrato_cargado and contrato_cargado["tipo"] == "PUT":
+        idx_tipo_default = 1
+
+    c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
+    with c_p1:
+        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], index=idx_tipo_default, horizontal=True)
+        es_call = "CALL" in tipo_sim
+    with c_p2:
+        paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
+        strike_default = contrato_cargado["strike"] if contrato_cargado else round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
+        strike_sim = st.number_input(
+            "Strike ($):",
+            min_value=max(0.5, round(precio_actual * 0.4, 1)),
+            max_value=round(precio_actual * 1.8, 1),
+            value=float(strike_default),
+            step=paso_strike,
+        )
+    with c_p3:
+        prima_default = contrato_cargado["prima"] if contrato_cargado else round(max(0.10, precio_actual * 0.045), 2)
+        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05)
+    with c_p4:
+        dias_default = contrato_cargado["dias"] if contrato_cargado else 21
+        dias_sim = st.slider("Días al vencimiento:", min_value=1, max_value=120, value=int(min(120, max(1, dias_default))))
+    with c_p5:
+        sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
+
+    T_sim = dias_sim / 365.0
+    sigma_dolares = precio_actual * vol_base * np.sqrt(T_sim)
+    media_ia = precio_actual * (1.0 + sesgo_sim / 100.0)
+    breakeven = strike_sim + prima_sim if es_call else strike_sim - prima_sim
+    dist_be_pct = ((breakeven - precio_actual) / precio_actual) * 100.0
+
+    z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
+    pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
+
+    costo_contrato_usd = prima_sim * 100.0
+    pos_riesgo = calcular_tamano_posicion(
+        capital_cuenta=capital_cuenta,
+        riesgo_pct=riesgo_operacion_pct,
+        costo_contrato_usd=costo_contrato_usd,
+        stop_loss_prima_pct=50.0,
+    )
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Punto Equilibrio (Breakeven)", f"${breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
+    k2.metric("Costo 1 Contrato", f"${costo_contrato_usd:,.2f}", f"Presup: ${presupuesto_max}")
+    k3.metric("Movimiento Esperado (±1σ)", f"±${sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
+    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol: {vol_base*100:.1f}%")
+    k5.metric(
+        "Tamaño Sugerido (Riesgo)",
+        f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
+        f"Inv: ${pos_riesgo['inversion_total']:,.0f} (SL 50%: -${pos_riesgo['riesgo_real_usd']:,.0f})",
+    )
+
+    min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
+    max_p = precio_actual + sigma_dolares * 2.8
+    precios_x = np.linspace(min_p, max_p, 180)
+    val_intr = np.maximum(0.0, precios_x - strike_sim) if es_call else np.maximum(0.0, strike_sim - precios_x)
+    pnl_neto = (val_intr - prima_sim) * 100.0
+
+    pnl_pos = np.where(pnl_neto >= 0, pnl_neto, np.nan)
+    pnl_neg = np.where(pnl_neto <= 0, pnl_neto, np.nan)
+    densidad_campana = norm.pdf(precios_x, loc=media_ia, scale=max(1e-6, sigma_dolares))
+
+    fig_payoff = make_subplots(specs=[[{"secondary_y": True}]])
+
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=densidad_campana, name="Campana Probabilidad IA",
+            mode="lines", fill="tozeroy", fillcolor="rgba(0, 200, 255, 0.14)",
+            line=dict(color="#00c8ff", width=2, dash="dot")
+        ),
+        secondary_y=True
+    )
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=pnl_neg, name="Zona Pérdida ($)",
+            mode="lines", fill="tozeroy", fillcolor="rgba(255, 61, 107, 0.22)",
+            line=dict(color="#ff3d6b", width=3)
+        ),
+        secondary_y=False
+    )
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=pnl_pos, name="Zona Ganancia ($)",
+            mode="lines", fill="tozeroy", fillcolor="rgba(0, 232, 154, 0.25)",
+            line=dict(color="#00e89a", width=3)
+        ),
+        secondary_y=False
+    )
+
+    fig_payoff.add_vrect(
+        x0=max(min_p, media_ia - sigma_dolares), x1=min(max_p, media_ia + sigma_dolares),
+        fillcolor="rgba(0, 200, 255, 0.06)", layer="below", line_width=0,
+        annotation_text="Zona ±1σ (68%)", annotation_position="top left",
+        annotation_font=dict(color="#00c8ff", size=11)
+    )
+    fig_payoff.add_vline(
+        x=precio_actual, line_dash="dash", line_color="#ffffff", line_width=1.5,
+        annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
+    )
+    fig_payoff.add_vline(
+        x=breakeven, line_dash="dot", line_color="#ffd23f", line_width=2,
+        annotation_text=f"Breakeven ${breakeven:.2f}", annotation_position="bottom right",
+        annotation_font=dict(color="#ffd23f")
+    )
+    fig_payoff.add_hline(y=0, line_color="#3a5570", line_width=1.2, secondary_y=False)
+
+    fig_payoff.update_layout(
+        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+        height=470, margin=dict(l=15, r=15, t=35, b=15),
+        xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="$", gridcolor="#162236"),
+        legend=dict(orientation="h", y=-0.16)
+    )
+    fig_payoff.update_yaxes(title_text="Ganancia / Pérdida Neta (USD)", tickprefix="$", gridcolor="#162236", secondary_y=False)
+    fig_payoff.update_yaxes(showgrid=False, showticklabels=False, range=[0, float(np.max(densidad_campana)) * 1.2], secondary_y=True)
+
+    st.plotly_chart(fig_payoff, use_container_width=True)
+
+# --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + CADENA DUAL VISUAL ESTILO IBKR ---
+with t_options:
+    activo = yf.Ticker(ticker)
+    if activo.options:
+        lista_vencs = list(activo.options[:12])
+        etiquetas_venc = []
+        for v_str in lista_vencs:
+            dt_v = datetime.strptime(v_str, "%Y-%m-%d")
+            d_rest = max(1, (dt_v - datetime.now()).days)
+            etiquetas_venc.append(f"{dt_v.strftime('%b%d\'%y')} · {d_rest} Días")
+
+        idx_venc_sel = st.radio(
+            "Vencimientos Disponibles:",
+            options=range(len(lista_vencs)),
+            format_func=lambda i: etiquetas_venc[i],
+            horizontal=True,
+        )
+        venc_elegido = lista_vencs[idx_venc_sel]
+        dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
+        T = dias_venc / 365.0
+
+        chain = activo.option_chain(venc_elegido)
+        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.78) & (chain.calls['strike'] <= precio_actual * 1.28)].copy()
+        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.78) & (chain.puts['strike'] <= precio_actual * 1.28)].copy()
+
+        iv_prom = float(pd.concat([calls['impliedVolatility'], puts['impliedVolatility']]).mean() * 100) if not calls.empty else 35.0
+        info_iv = calcular_iv_rank(df_diario, iv_prom)
+        info_earn = obtener_alerta_earnings(activo, venc_elegido)
+
+        r_col1, r_col2, r_col3 = st.columns(3)
+        r_col1.metric("IV Rank Estimado", f"{info_iv['iv_rank']}%", info_iv['estado'])
+        r_col2.metric("IV Promedio Cadena", f"{iv_prom:.1f}%", f"{dias_venc} días al venc.")
+        r_col3.metric(
+            "Próximo Reporte (Earnings)",
+            info_earn["fecha"],
+            "⚠️ RIESGO IV CRUSH" if info_earn["riesgo_iv_crush"] else "Sin reporte antes de venc."
+        )
+
+        if info_earn["riesgo_iv_crush"]:
+            st.error(
+                f"🚨 **ALERTA DE IV CRUSH:** {ticker} reporta resultados el **{info_earn['fecha']}** "
+                f"(antes del vencimiento {venc_elegido}). La volatilidad implícita caerá tras el reporte; "
+                f"considere *Debit/Credit Spreads* en lugar de compra directa."
+            )
+        else:
+            st.info(f"💡 **Estrategia de Volatilidad:** {info_iv['consejo']}")
+
+        # --- SECCIÓN SUPERIOR: TOP 5 CONTRATOS RECOMENDADOS POR IA ---
+        intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+        dir_sugerida, prob_comb, df_top5 = seleccionar_top5_contratos(
+            calls=calls,
+            puts=puts,
+            precio_actual=precio_actual,
+            T=T,
+            prob_call_rf=prob_call,
+            inteligencia_ia=intel_ticker,
+            presupuesto_max=presupuesto_max
+        )
+
+        st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
+        if not df_top5.empty:
+            st.dataframe(df_top5, use_container_width=True, hide_index=True)
+
+            col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
+            with col_sel_c1:
+                opciones_top = []
+                datos_filas_top = []
+                for idx_f, (_, r_fila) in enumerate(df_top5.iterrows(), start=1):
+                    strike_v = extraer_valor_numerico_fila(r_fila, ["strike"], round(precio_actual, 1))
+                    prima_v = extraer_valor_numerico_fila(r_fila, ["prima", "mid", "precio", "ask"], 1.0)
+                    costo_v = extraer_valor_numerico_fila(r_fila, ["costo", "total"], prima_v * 100.0)
+                    iv_v = extraer_valor_numerico_fila(r_fila, ["iv"], 40.0)
+                    opciones_top.append(
+                        f"#{idx_f} • {dir_sugerida} Strike ${strike_v:.2f} • Prima ${prima_v:.2f} (Costo ${costo_v:.0f})"
+                    )
+                    datos_filas_top.append({"strike": strike_v, "prima": prima_v, "iv": iv_v})
+
+                elegido_txt = st.selectbox("Seleccionar contrato Top 5 para simular su Payoff y Campana IA:", opciones_top)
+                sel_datos = datos_filas_top[opciones_top.index(elegido_txt)]
+            with col_sel_c2:
+                st.write("")
+                st.write("")
+                if st.button("🎯 Cargar en Simulador Payoff", use_container_width=True):
+                    st.session_state["contrato_simulador"][ticker] = {
+                        "tipo": dir_sugerida,
+                        "strike": sel_datos["strike"],
+                        "prima": sel_datos["prima"],
+                        "vencimiento": venc_elegido,
+                        "dias": dias_venc,
+                        "iv": max(0.15, sel_datos["iv"] / 100.0),
+                    }
+                    st.success(f"✅ Cargado {dir_sugerida} ${sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
+        else:
+            st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
+
+        # --- SECCIÓN INFERIOR ESTILO INTERACTIVE BROKERS (IBKR): CINTA DE 13 MÉTRICAS + TABLA VISUAL DUAL ---
+        st.divider()
+        st.subheader(f"📋 Cadena de Opciones Dual CALLS / PUTS ({ticker} • {venc_elegido} • {dias_venc} Días)")
+
+        ibkr_m = calcular_metricas_ibkr_cadena(calls, puts, df_diario, precio_actual, info_iv["iv_rank"])
+        vol_opc_str = f"{ibkr_m['vol_opc']/1000:.1f}K" if ibkr_m["vol_opc"] >= 1000 else f"{ibkr_m['vol_opc']}"
+        c_vi_cls = "pos" if ibkr_m["cambio_vi"] > 0 else "neg" if ibkr_m["cambio_vi"] < 0 else ""
+        c_vo_cls = "pos" if ibkr_m["cam_vol_opc"] > 0 else "neg" if ibkr_m["cam_vol_opc"] < 0 else ""
+
+        st.markdown(f"""
+        <div class="ibkr-strip-13">
+            <div class="ibkr-cell"><div class="ibkr-lbl">VWAP</div><div class="ibkr-val">{ibkr_m['vwap']:.4f}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Vol. opc.</div><div class="ibkr-val">{vol_opc_str}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Último VI</div><div class="ibkr-val">{ibkr_m['ultimo_vi']}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">VI/Vol. hist.</div><div class="ibkr-val">{ibkr_m['vi_vh_ratio']:.2f}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Rango IV 52S</div><div class="ibkr-val">{ibkr_m['rango_iv_52s']}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Porc. VI 52S</div><div class="ibkr-val">{ibkr_m['porc_vi_52s']}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Int. P/C</div><div class="ibkr-val">{ibkr_m['int_pc']:.2f}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Vol. P/C</div><div class="ibkr-val">{ibkr_m['vol_pc']:.2f}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Cie. VI</div><div class="ibkr-val">{ibkr_m['cie_vi']:.3f}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Cambio VI</div><div class="ibkr-val {c_vi_cls}">{ibkr_m['cambio_vi']:+.3f}</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Vol. hist.</div><div class="ibkr-val">{ibkr_m['vol_hist']:.3f}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Cierre vol. hist.</div><div class="ibkr-val">{ibkr_m['cierre_vol_hist']:.3f}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">Cam. vol. opc.</div><div class="ibkr-val {c_vo_cls}">{ibkr_m['cam_vol_opc']:+.3f}%</div></div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        merged = pd.merge(calls, puts, on="strike", suffixes=("_call", "_put")).sort_values("strike")
+        html_ibkr = construir_html_cadena_ibkr(merged, precio_actual, T, ibkr_m["ultimo_vi"])
+        altura_tabla_ibkr = min(680, max(320, len(merged) * 44 + 85))
+        components.html(html_ibkr, height=altura_tabla_ibkr, scrolling=True)
+
+        # Preparar Excel y gráfico de Open Interest / Max Pain
+        filas_oi = []
+        filas_excel = []
+        for _, r in merged.iterrows():
+            k_val = float(r["strike"])
+            gc = calcular_griegas_completas(precio_actual, k_val, T, r['impliedVolatility_call'], "call")
+            gp = calcular_griegas_completas(precio_actual, k_val, T, r['impliedVolatility_put'], "put")
+            c_oi = int(r['openInterest_call']) if pd.notna(r['openInterest_call']) else 0
+            p_oi = int(r['openInterest_put']) if pd.notna(r['openInterest_put']) else 0
+            filas_oi.append({"STRIKE": k_val, "CALL_OI": c_oi, "PUT_OI": p_oi})
+            filas_excel.append({
+                "CALL_VI_%": round(float(r['impliedVolatility_call']) * 100, 1),
+                "CALL_VOL": int(r['volume_call']) if pd.notna(r['volume_call']) else 0,
+                "CALL_BID": round(float(r['bid_call']), 2) if pd.notna(r['bid_call']) else 0.0,
+                "CALL_ASK": round(float(r['ask_call']), 2) if pd.notna(r['ask_call']) else 0.0,
+                "CALL_DELTA": gc["delta"],
+                "EJERCICIO": k_val,
+                "PUT_VI_%": round(float(r['impliedVolatility_put']) * 100, 1),
+                "PUT_VOL": int(r['volume_put']) if pd.notna(r['volume_put']) else 0,
+                "PUT_BID": round(float(r['bid_put']), 2) if pd.notna(r['bid_put']) else 0.0,
+                "PUT_ASK": round(float(r['ask_put']), 2) if pd.notna(r['ask_put']) else 0.0,
+                "PUT_DELTA": gp["delta"],
+            })
+
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+            pd.DataFrame(filas_excel).to_excel(writer, index=False, sheet_name='Cadena_IBKR')
+        st.download_button(
+            label="📥 Descargar Cadena Dual CALL/PUT en Excel (.xlsx)",
+            data=buffer.getvalue(),
+            file_name=f"Cadena_Opciones_{ticker}_{venc_elegido}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        df_oi_calc = pd.DataFrame(filas_oi)
+        res_oi = calcular_resumen_institucional_cadena(df_oi_calc, precio_actual)
+        if res_oi:
+            st.divider()
+            st.subheader(f"🏛️ Mapa Institucional de Open Interest & Max Pain ({ticker} • {venc_elegido})")
+            oi1, oi2, oi3, oi4 = st.columns(4)
+            oi1.metric("MAX PAIN (IMÁN VENC.)", f"${res_oi['max_pain']:.2f}", f"{res_oi['dist_mp_pct']:+.2f}% vs actual")
+            oi2.metric("MURO CALL (TECHO OI)", f"${res_oi['muro_call_strike']:.2f}", f"{res_oi['muro_call_oi']:,} contratos")
+            oi3.metric("MURO PUT (PISO OI)", f"${res_oi['muro_put_strike']:.2f}", f"{res_oi['muro_put_oi']:,} contratos")
+            oi4.metric("RATIO PUT / CALL OI", f"{res_oi['pc_ratio']:.2f}", res_oi["sesgo_oi"].split(" ")[0])
+
+            fig_oi = go.Figure()
+            fig_oi.add_trace(go.Bar(
+                x=df_oi_calc["STRIKE"], y=df_oi_calc["CALL_OI"],
+                name="CALL Open Interest (Resistencia)", marker_color="#00e89a", opacity=0.85
+            ))
+            fig_oi.add_trace(go.Bar(
+                x=df_oi_calc["STRIKE"], y=df_oi_calc["PUT_OI"],
+                name="PUT Open Interest (Soporte / Cobertura)", marker_color="#ff3d6b", opacity=0.85
+            ))
+            fig_oi.add_vline(
+                x=precio_actual, line_dash="dash", line_color="#ffffff",
+                annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
+            )
+            fig_oi.add_vline(
+                x=res_oi["max_pain"], line_dash="dot", line_color="#ffd23f",
+                annotation_text=f"Max Pain ${res_oi['max_pain']:.2f}",
+                annotation_position="top right", annotation_font=dict(color="#ffd23f")
+            )
+            fig_oi.update_layout(
+                barmode="group", template="plotly_dark",
+                paper_bgcolor="#060b12", plot_bgcolor="#0b1220", height=320,
+                margin=dict(l=15, r=15, t=35, b=15),
+                xaxis=dict(title="Strike ($)", tickprefix="$", gridcolor="#162236"),
+                yaxis=dict(title="Contratos Abiertos (Open Interest)", gridcolor="#162236"),
+                legend=dict(orientation="h", y=-0.22),
+            )
+            st.plotly_chart(fig_oi, use_container_width=True)
+    else:
+        st.info(f"El ticker **{ticker}** no dispone de cadena de opciones listada en Yahoo Finance.")
+
+# --- TAB 5: INFORME FUNDAMENTAL DINÁMICO ---
+with t_reporte:
+    html_dinamico = construir_informe_html_dinamico(
+        symbol=ticker,
+        precio_act=precio_actual,
+        info=info_empresa,
+        noticias=noticias_empresa,
+        insiders=insiders_empresa
+    )
+    components.html(html_dinamico, height=2200, scrolling=True)
+
+# Auto-refresco cada 30 segundos si el modo "En Vivo (30s)" está activado
+if auto_vivo:
+    time.sleep(30)
+    st.rerun()
