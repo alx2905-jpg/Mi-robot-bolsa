@@ -187,7 +187,7 @@ def calcular_griegas_completas(S, K, T, sigma, tipo="call", r=0.045):
 @st.cache_data(ttl=300)
 def cargar_datos_y_modelo(symbol, inter):
     activo = yf.Ticker(symbol)
-    df_diario = activo.history(period="2y", interval="1d")
+    df_diario = activo.history(period="2y", interval="1d").dropna(subset=['Close', 'Open', 'High', 'Low'])
     if df_diario.empty or len(df_diario) < 60:
         return None, None, None, {}, [], []
 
@@ -219,7 +219,10 @@ def cargar_datos_y_modelo(symbol, inter):
         prob_call = 0.50
 
     periodo_velas = "6mo" if inter == "1d" else "1mo" if inter == "1h" else "5d"
-    df_velas = activo.history(period=periodo_velas, interval=inter).tail(80)
+    df_velas = activo.history(period=periodo_velas, interval=inter).dropna(subset=['Close', 'Open', 'High', 'Low']).tail(80)
+    if df_velas.empty:
+        df_velas = df_diario.tail(80).copy()
+
     df_velas['EMA9'] = df_velas['Close'].ewm(span=9, adjust=False).mean()
     df_velas['EMA21'] = df_velas['Close'].ewm(span=21, adjust=False).mean()
 
@@ -689,19 +692,21 @@ if df_diario is None or df_velas is None or df_velas.empty:
     st.stop()
 
 prob_put = 1.0 - prob_call
-precio_actual = float(df_velas['Close'].iloc[-1])
-apertura = float(df_velas['Open'].iloc[-1])
-maximo = float(df_velas['High'].iloc[-1])
-minimo = float(df_velas['Low'].iloc[-1])
-volumen = float(df_velas['Volume'].iloc[-1])
+ultima_vela = df_velas.dropna(subset=['Close', 'Open', 'High', 'Low']).iloc[-1]
+precio_actual = float(ultima_vela['Close'])
+apertura = float(ultima_vela['Open'])
+maximo = float(ultima_vela['High'])
+minimo = float(ultima_vela['Low'])
+vol_val = ultima_vela['Volume']
+volumen = float(vol_val) if pd.notna(vol_val) else 0.0
 cambio = precio_actual - apertura
-cambio_pct = (cambio / apertura) * 100
-rsi_actual = float(df_velas['RSI'].iloc[-1])
-macd_actual = float(df_velas['MACD'].iloc[-1])
+cambio_pct = (cambio / apertura) * 100 if apertura != 0 else 0.0
+rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dropna().empty else 50.0
+macd_actual = float(df_velas['MACD'].dropna().iloc[-1]) if not df_velas['MACD'].dropna().empty else 0.0
 
 # Fila de métricas superiores
 m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
-m1.metric("ÚLTIMO", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
+m1.metric("ÚLTIMO CIERRE", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
 m2.metric("MÁX / MÍN", f"${maximo:.2f} / ${minimo:.2f}")
 m3.metric("VOLUMEN", f"{volumen/1e6:.2f}M")
 m4.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
