@@ -37,5 +37,6 @@ jobs:
           WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
           WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
           MANUAL_TICKERS: ${{ github.event.inputs.tickers_manual }}
-        run: |
-          python -c "import glob; arch = glob.glob('*vigia*en*vivo*.py')[0]; print('Ejecutando:', repr(arch)); exec(open(arch, encoding='utf-8').read())"
+          run: |
+          python -c "import glob; arch = [f for f in glob.glob('*vigia*') if 'agente' not in f][0]; print('Ejecutando:', repr(arch)); exec(open(arch, encoding='utf-8').read())"
+
