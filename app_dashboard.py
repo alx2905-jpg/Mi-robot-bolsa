@@ -1030,5 +1030,3 @@ with t_reporte:
         insiders=insiders_empresa
     )
     components.html(html_dinamico, height=2200, scrolling=True)
-
-```
