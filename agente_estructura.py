@@ -8,7 +8,8 @@ import pandas as pd
 class AgenteEstructuraMercado:
     """
     Agente Cuantitativo e Institucional especializado en Acción del Precio (Price Action),
-    Smart Money Concepts (CHoCH / BOS), Soportes/Resistencias dinámicos y Gestión de Riesgo.
+    Smart Money Concepts (CHoCH / BOS), Candle Range Theory (CRT - Toma de Liquidez de Vela),
+    Soportes/Resistencias dinámicos y Gestión de Riesgo.
     """
 
     def __init__(self):
@@ -62,9 +63,73 @@ class AgenteEstructuraMercado:
 
         return sorted(zonas, key=lambda x: x["toques"], reverse=True)
 
+    def _analizar_crt(self, df_clean: pd.DataFrame) -> dict:
+        """
+        Analiza Candle Range Theory (CRT):
+        - Toma la vela de referencia anterior (vela CRT) y evalúa la vela actual/reciente.
+        - Detecta Toma de Liquidez (Liquidity Sweep / Turtle Soup) cuando el precio barre el High o Low
+          de la vela CRT pero cierra nuevamente dentro del rango de la vela CRT.
+        - Detecta Expansión CRT cuando cierra con cuerpo sólido fuera del rango CRT.
+        """
+        vela_crt = df_clean.iloc[-2]
+        vela_act = df_clean.iloc[-1]
+
+        crt_high = round(float(vela_crt["High"]), 2)
+        crt_low = round(float(vela_crt["Low"]), 2)
+        crt_mid = round((crt_high + crt_low) / 2.0, 2)
+        rango_crt = max(1e-6, crt_high - crt_low)
+
+        act_high = float(vela_act["High"])
+        act_low = float(vela_act["Low"])
+        act_close = float(vela_act["Close"])
+
+        sesgo_crt = "NEUTRAL"
+        patron_crt = f"Dentro de Rango CRT (${crt_low:.2f} - ${crt_high:.2f})"
+        detalle_crt = f"Rango CRT previo: Low ${crt_low:.2f} | 50% Eq. ${crt_mid:.2f} | High ${crt_high:.2f}."
+
+        # 1. Sweep CRT Alcista (Turtle Soup en mínimo de vela CRT)
+        if act_low < crt_low and act_close > crt_low:
+            sesgo_crt = "ALCISTA"
+            patron_crt = f"CRT SWEEP ALCISTA (Barrió Low ${crt_low:.2f} y cerró dentro en ${act_close:.2f})"
+            detalle_crt = (
+                f"Toma de liquidez bajista bajo CRT Low (${crt_low:.2f}, mínimo intradía ${act_low:.2f}) "
+                f"con rechazo y cierre dentro del rango (${act_close:.2f}). Objetivo CRT High: ${crt_high:.2f}."
+            )
+        # 2. Sweep CRT Bajista (Turtle Soup en máximo de vela CRT)
+        elif act_high > crt_high and act_close < crt_high:
+            sesgo_crt = "BAJISTA"
+            patron_crt = f"CRT SWEEP BAJISTA (Barrió High ${crt_high:.2f} y cerró dentro en ${act_close:.2f})"
+            detalle_crt = (
+                f"Toma de liquidez alcista sobre CRT High (${crt_high:.2f}, máximo intradía ${act_high:.2f}) "
+                f"con rechazo y cierre dentro del rango (${act_close:.2f}). Objetivo CRT Low: ${crt_low:.2f}."
+            )
+        # 3. Expansión CRT Alcista (cierre confirmado arriba de CRT High)
+        elif act_close > crt_high:
+            sesgo_crt = "ALCISTA"
+            patron_crt = f"CRT EXPANSIÓN ALCISTA (Cierre sobre CRT High ${crt_high:.2f})"
+            detalle_crt = f"Expansión direccional confirmada por encima del máximo CRT (${crt_high:.2f})."
+        # 4. Expansión CRT Bajista (cierre confirmado debajo de CRT Low)
+        elif act_close < crt_low:
+            sesgo_crt = "BAJISTA"
+            patron_crt = f"CRT EXPANSIÓN BAJISTA (Cierre bajo CRT Low ${crt_low:.2f})"
+            detalle_crt = f"Expansión direccional confirmada por debajo del mínimo CRT (${crt_low:.2f})."
+        else:
+            pos_rel = ((act_close - crt_low) / rango_crt) * 100.0
+            zona_txt = "Zona Premium (>50%)" if act_close >= crt_mid else "Zona Discount (<50%)"
+            patron_crt = f"CRT RANGO ({zona_txt} • {pos_rel:.0f}%)"
+
+        return {
+            "crt_high": crt_high,
+            "crt_low": crt_low,
+            "crt_mid": crt_mid,
+            "sesgo_crt": sesgo_crt,
+            "patron_crt": patron_crt,
+            "detalle_crt": detalle_crt,
+        }
+
     def analizar_estructura(self, ticker: str, df: pd.DataFrame) -> dict:
         """
-        Analiza cambios de estructura (CHoCH / BOS), fin de tendencia bajista/alcista
+        Analiza cambios de estructura SMC (CHoCH / BOS), Candle Range Theory (CRT)
         y rupturas de soportes y resistencias con confirmación de volumen.
         """
         df_clean = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"]).tail(140).copy()
@@ -78,6 +143,9 @@ class AgenteEstructuraMercado:
                 "resistencia_clave": 0.0,
                 "ruptura_nivel": "Sin ruptura",
                 "volumen_relativo": 1.0,
+                "patron_crt": "N/D",
+                "crt_low": 0.0,
+                "crt_high": 0.0,
                 "diagnostico_experto": "Se requieren al menos 35 velas para trazar pivotes institucionales.",
             }
 
@@ -87,6 +155,10 @@ class AgenteEstructuraMercado:
         vol_prom20 = float(df_clean["Volume"].rolling(20).mean().iloc[-1])
         vol_rel = round(vol_act / vol_prom20, 2) if vol_prom20 > 0 else 1.0
 
+        # 1. Análisis CRT (Candle Range Theory)
+        info_crt = self._analizar_crt(df_clean)
+
+        # 2. Pivotes Institucionales SMC
         swing_highs, swing_lows = self._detectar_pivotes(df_clean, ventana=4)
         zonas_res = self._agrupar_niveles_clave([h for h in swing_highs if h["precio"] >= precio_act * 0.97])
         zonas_sup = self._agrupar_niveles_clave([l for l in swing_lows if l["precio"] <= precio_act * 1.03])
@@ -97,65 +169,79 @@ class AgenteEstructuraMercado:
         estado_estructura = "CONSOLIDACIÓN / RANGO"
         tipo_alerta = "NEUTRAL"
         severidad = "INFO"
-        titular = f"{ticker}: Estructura lateral entre soporte ${soporte_clave} y resistencia ${resistencia_clave}"
+        titular = f"{ticker}: Estructura lateral entre soporte ${soporte_clave} y resistencia ${resistencia_clave} | {info_crt['patron_crt']}"
 
         if len(swing_highs) >= 2 and len(swing_lows) >= 2:
             sh1, sh2 = swing_highs[-2]["precio"], swing_highs[-1]["precio"]
             sl1, sl2 = swing_lows[-2]["precio"], swing_lows[-1]["precio"]
 
+            # Cambio de estructura Bajista -> Alcista (CHoCH Alcista)
             if sh2 < sh1 and precio_act > sh2 and precio_prev <= sh2 * 1.005:
                 estado_estructura = "CHoCH ALCISTA (FIN DE BAJADA)"
                 tipo_alerta = "ALCISTA"
                 severidad = "ALTA"
-                titular = f"🔄 CAMBIO DE ESTRUCTURA ALCISTA ({ticker}): Ruptura del último máximo descendente (${sh2:.2f}) tras secuencia bajista."
+                titular = f"🔄 CHoCH ALCISTA ({ticker}): Ruptura del último máximo descendente (${sh2:.2f}) | {info_crt['patron_crt']}"
             elif sh2 < sh1 and sl2 > sl1 and precio_act > sl2:
                 estado_estructura = "TRANSICIÓN ALCISTA (HIGHER LOW)"
                 tipo_alerta = "ALCISTA"
                 severidad = "MEDIA"
-                titular = f"📈 POSIBLE FIN DE BAJADA ({ticker}): Nuevo mínimo ascendente en ${sl2:.2f} (vs ${sl1:.2f}). Vigilar ruptura de ${sh2:.2f}."
+                titular = f"📈 TRANSICIÓN ALCISTA ({ticker}): Mínimo ascendente en ${sl2:.2f} | {info_crt['patron_crt']}"
+
+            # Cambio de estructura Alcista -> Bajista (CHoCH Bajista)
             elif sl2 > sl1 and precio_act < sl2 and precio_prev >= sl2 * 0.995:
                 estado_estructura = "CHoCH BAJISTA (FIN DE SUBIDA)"
                 tipo_alerta = "BAJISTA"
                 severidad = "ALTA"
-                titular = f"🔄 CAMBIO DE ESTRUCTURA BAJISTA ({ticker}): Pérdida del último mínimo ascendente (${sl2:.2f}) tras tendencia alcista."
+                titular = f"🔄 CHoCH BAJISTA ({ticker}): Pérdida del último mínimo ascendente (${sl2:.2f}) | {info_crt['patron_crt']}"
             elif sl2 > sl1 and sh2 < sh1 and precio_act < sh2:
                 estado_estructura = "TRANSICIÓN BAJISTA (LOWER HIGH)"
                 tipo_alerta = "BAJISTA"
                 severidad = "MEDIA"
-                titular = f"📉 POSIBLE FIN DE SUBIDA ({ticker}): Máximo descendente en ${sh2:.2f} (vs ${sh1:.2f}). Vigilar soporte en ${sl2:.2f}."
+                titular = f"📉 TRANSICIÓN BAJISTA ({ticker}): Máximo descendente en ${sh2:.2f} | {info_crt['patron_crt']}"
+
+            # Continuación de tendencia (BOS)
             elif sh2 > sh1 and sl2 > sl1:
                 estado_estructura = "TENDENCIA ALCISTA (HH + HL)"
                 if precio_act > sh2:
                     tipo_alerta = "ALCISTA"
                     severidad = "MEDIA"
-                    titular = f"🚀 BOS ALCISTA ({ticker}): Ruptura al alza de máximo previo (${sh2:.2f}) confirmando tendencia."
+                    titular = f"🚀 BOS ALCISTA ({ticker}): Ruptura al alza de máximo previo (${sh2:.2f}) | {info_crt['patron_crt']}"
             elif sh2 < sh1 and sl2 < sl1:
                 estado_estructura = "TENDENCIA BAJISTA (LH + LL)"
                 if precio_act < sl2:
                     tipo_alerta = "BAJISTA"
                     severidad = "MEDIA"
-                    titular = f"🔻 BOS BAJISTA ({ticker}): Ruptura a la baja de mínimo previo (${sl2:.2f}) continuando caída."
+                    titular = f"🔻 BOS BAJISTA ({ticker}): Ruptura a la baja de mínimo previo (${sl2:.2f}) | {info_crt['patron_crt']}"
 
-        ruptura_nivel = "Dentro de rango clave"
+        # Evaluar Ruptura de Soporte/Resistencia + Confluencia CRT
+        ruptura_nivel = f"Rango clave | {info_crt['patron_crt']}"
         if precio_prev <= resistencia_clave and precio_act > resistencia_clave:
-            ruptura_nivel = f"RUPTURA DE RESISTENCIA (${resistencia_clave:.2f}) • Vol: {vol_rel}x"
+            ruptura_nivel = f"RUPTURA RESISTENCIA (${resistencia_clave:.2f}) + {info_crt['patron_crt']} • Vol: {vol_rel}x"
             if severidad == "INFO":
                 tipo_alerta = "ALCISTA"
                 severidad = "ALTA"
-                titular = f"💥 RUPTURA DE RESISTENCIA ({ticker}): Supera techo clave de ${resistencia_clave:.2f} con volumen {vol_rel}x."
+                titular = f"💥 RUPTURA DE RESISTENCIA ({ticker}): Supera techo de ${resistencia_clave:.2f} con {info_crt['patron_crt']} (Vol {vol_rel}x)."
         elif precio_prev >= soporte_clave and precio_act < soporte_clave:
-            ruptura_nivel = f"RUPTURA DE SOPORTE (${soporte_clave:.2f}) • Vol: {vol_rel}x"
+            ruptura_nivel = f"RUPTURA SOPORTE (${soporte_clave:.2f}) + {info_crt['patron_crt']} • Vol: {vol_rel}x"
             if severidad == "INFO":
                 tipo_alerta = "BAJISTA"
                 severidad = "ALTA"
-                titular = f"💥 RUPTURA DE SOPORTE ({ticker}): Pierde piso clave de ${soporte_clave:.2f} con volumen {vol_rel}x."
+                titular = f"💥 RUPTURA DE SOPORTE ({ticker}): Pierde piso de ${soporte_clave:.2f} con {info_crt['patron_crt']} (Vol {vol_rel}x)."
+        elif "SWEEP" in info_crt["patron_crt"] and severidad == "INFO":
+            tipo_alerta = info_crt["sesgo_crt"]
+            severidad = "MEDIA"
+            titular = f"🕯️ {info_crt['patron_crt']} en {ticker} (Soporte ${soporte_clave:.2f} / Resist. ${resistencia_clave:.2f})."
         else:
             dist_r = ((resistencia_clave - precio_act) / precio_act) * 100
             dist_s = ((precio_act - soporte_clave) / precio_act) * 100
             if 0 <= dist_r <= 1.5:
-                ruptura_nivel = f"Testeando Resistencia ${resistencia_clave:.2f} (a {dist_r:.1f}%)"
+                ruptura_nivel = f"Testeando Resistencia ${resistencia_clave:.2f} (a {dist_r:.1f}%) | {info_crt['patron_crt']}"
             elif 0 <= dist_s <= 1.5:
-                ruptura_nivel = f"Testeando Soporte ${soporte_clave:.2f} (a {dist_s:.1f}%)"
+                ruptura_nivel = f"Testeando Soporte ${soporte_clave:.2f} (a {dist_s:.1f}%) | {info_crt['patron_crt']}"
+
+        # Potenciar alerta si hay doble confirmación SMC + CRT en la misma dirección
+        if tipo_alerta != "NEUTRAL" and tipo_alerta == info_crt["sesgo_crt"]:
+            titular = f"🔥 CONFLUENCIA SMC + CRT ({tipo_alerta}): " + titular.replace("🔥 CONFLUENCIA SMC + CRT: ", "")
 
         diagnostico = self._generar_lectura_institucional(
             ticker=ticker,
@@ -165,6 +251,7 @@ class AgenteEstructuraMercado:
             soporte=soporte_clave,
             resistencia=resistencia_clave,
             vol_rel=vol_rel,
+            info_crt=info_crt,
         )
 
         return {
@@ -176,6 +263,9 @@ class AgenteEstructuraMercado:
             "resistencia_clave": resistencia_clave,
             "ruptura_nivel": ruptura_nivel,
             "volumen_relativo": vol_rel,
+            "patron_crt": info_crt["patron_crt"],
+            "crt_low": info_crt["crt_low"],
+            "crt_high": info_crt["crt_high"],
             "diagnostico_experto": diagnostico,
         }
 
@@ -188,17 +278,20 @@ class AgenteEstructuraMercado:
         soporte: float,
         resistencia: float,
         vol_rel: float,
+        info_crt: dict,
     ) -> str:
+        """Combina lectura SMC + Candle Range Theory (CRT) mediante IA o reglas determinísticas."""
         respaldo = (
-            f"Estructura actual: {estado}. Nivel de soporte institucional en ${soporte:.2f} y "
-            f"resistencia clave en ${resistencia:.2f} ({ruptura}). "
-            f"{'El volumen relativo de ' + str(vol_rel) + 'x respalda convicción institucional.' if vol_rel >= 1.2 else 'Volumen moderado (' + str(vol_rel) + 'x); esperar confirmación de cierre.'}"
+            f"SMC: {estado} (Soporte ${soporte:.2f} | Resistencia ${resistencia:.2f}). "
+            f"CRT: {info_crt['detalle_crt']} "
+            f"{'Volumen institucional de ' + str(vol_rel) + 'x respalda el movimiento.' if vol_rel >= 1.2 else 'Volumen moderado (' + str(vol_rel) + 'x).'}"
         )
 
         prompt = (
-            f"Eres un trader institucional experto en Acción del Precio y Smart Money Concepts. "
-            f"Analiza en máximo 2 oraciones directas en español qué significa esta lectura técnica para operar opciones en {ticker} (${precio:.2f}): "
-            f"Estructura={estado}, Evento={ruptura}, Soporte=${soporte:.2f}, Resistencia=${resistencia:.2f}, VolumenRelativo={vol_rel}x. "
+            f"Eres un trader institucional experto en Smart Money Concepts (SMC) y Candle Range Theory (CRT). "
+            f"Analiza en máximo 2 oraciones directas en español qué implica esta confluencia para operar opciones en {ticker} (${precio:.2f}): "
+            f"SMC={estado}, CRT={info_crt['patron_crt']} (Rango CRT ${info_crt['crt_low']:.2f}-${info_crt['crt_high']:.2f}), "
+            f"Soporte=${soporte:.2f}, Resistencia=${resistencia:.2f}, Volumen={vol_rel}x. "
             f"Indica claramente si favorece CALL, PUT o esperar confirmación."
         )
 
@@ -209,7 +302,7 @@ class AgenteEstructuraMercado:
                     "model": "llama-3.3-70b-versatile",
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.2,
-                    "max_tokens": 140,
+                    "max_tokens": 150,
                 }).encode("utf-8")
                 req = urllib.request.Request(
                     url,
