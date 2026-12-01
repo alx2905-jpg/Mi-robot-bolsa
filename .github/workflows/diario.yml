@@ -1,22 +1,40 @@
-name: Vigilancia Continua en Vivo
-
+name: Radar Autonomo Agentes IA (24/7)
 on:
-  schedule:
-    # Revisa cada 15 minutos durante el horario de bolsa (14:00 a 21:00 UTC) de Lunes a Viernes
-    - cron: '*/15 14-21 * * 1-5'
-  workflow_dispatch:
-
+schedule:
+# 1. Pre-Mercado Wall Street (8:45 AM Hora Bogotá = 13:45 UTC, Lunes a Viernes)
+- cron: '45 13 * * 1-5'
+# 2. Apertura Wall Street (9:45 AM Hora Bogotá = 14:45 UTC, Lunes a Viernes)
+- cron: '45 14 * * 1-5'
+# 3. Media Sesión (1:00 PM Hora Bogotá = 18:00 UTC, Lunes a Viernes)
+- cron: '0 18 * * 1-5'
+# 4. Pre-Cierre (3:45 PM Hora Bogotá = 20:45 UTC, Lunes a Viernes)
+- cron: '45 20 * * 1-5'
+workflow_dispatch:
+inputs:
+tickers_manual:
+description: 'Opcional: Tickers separados por coma (si se deja vacío usa watchlist.json)'
+required: false
+default: ''
 jobs:
-  vigilar-mercado:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - env:
-          WHATSAPP_TELEFONO: ${{ secrets.WHATSAPP_TELEFONO }}
-          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
-          URL_DASHBOARD: ${{ secrets.URL_DASHBOARD }}
-        run: python vigia_en_vivo.py
+vigilancia-ia:
+runs-on: ubuntu-latest
+steps:
+- name: Descargar código del repositorio
+uses: actions/checkout@v4
+- name: Configurar Python 3.11
+uses: actions/setup-python@v5
+with:
+python-version: '3.11'
+- name: Instalar dependencias
+run: |
+pip install --upgrade pip
+pip install -r requirements.txt
+- name: Ejecutar Agente Vigía + Estructura SMC + Pre-Mercado
+env:
+GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
+MANUAL_TICKERS: ${{ github.event.inputs.tickers_manual }}
+run: |
+python vigia_en_vivo.py
