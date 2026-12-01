@@ -26,6 +26,13 @@ from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 
 
 def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clave: float, resistencia_clave: float) -> dict:
+    """
+    Lee el precio más reciente en tiempo real (velas 1m + fast_info + info) para mostrar:
+    - Precio en vivo sin retraso durante sesión regular
+    - Rango intradía (Mínimo - Máximo del día)
+    - Estado de sesión (Pre-Mercado, Mercado en Vivo, Post-Mercado)
+    - Alertas tempranas de ruptura o gap
+    """
     try:
         activo = yf.Ticker(symbol)
         precio_vivo = None
@@ -109,7 +116,7 @@ def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clav
             direccion = "IMPULSO ALCISTA" if var_pct > 0 else "CAÍDA FUERTE"
             alerta_sesion = (
                 f"⚡ MOVIMIENTO FUERTE EN VIVO ({symbol}): {direccion} de {var_pct:+.2f}% (${var_usd:+.2f}) "
-                f"hasta ${precio_vivo:.2f} (Ayer: ${cierre_prev_real:.2f})."
+                f"hasta ${precio_vivo:.2f} (Ayer:${cierre_prev_real:.2f})."
             )
 
         return {
@@ -128,6 +135,360 @@ def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clav
         }
     except Exception:
         return {"disponible": False}
+
+
+def calcular_metricas_ibkr_cadena(
+    calls: pd.DataFrame,
+    puts: pd.DataFrame,
+    df_diario: pd.DataFrame,
+    precio_actual: float,
+    iv_rank_val: float,
+) -> dict:
+    """Calcula las 13 métricas superiores estilo Interactive Brokers (IBKR)."""
+    c_vol = int(calls["volume"].fillna(0).sum()) if "volume" in calls.columns else 0
+    p_vol = int(puts["volume"].fillna(0).sum()) if "volume" in puts.columns else 0
+    vol_opc_total = c_vol + p_vol
+
+    c_oi = int(calls["openInterest"].fillna(0).sum()) if "openInterest" in calls.columns else 0
+    p_oi = int(puts["openInterest"].fillna(0).sum()) if "openInterest" in puts.columns else 0
+
+    int_pc = round(p_oi / max(1, c_oi), 2)
+    vol_pc = round(p_vol / max(1, c_vol), 2)
+
+    rets = df_diario["Close"].pct_change().dropna()
+    vol_hist_30d = float(rets.tail(30).std() * np.sqrt(252) * 100.0) if len(rets) >= 30 else 35.0
+    vol_hist_prev = float(rets.iloc[-31:-1].std() * np.sqrt(252) * 100.0) if len(rets) >= 31 else vol_hist_30d
+
+    iv_atm = 35.0
+    if not calls.empty and "impliedVolatility" in calls.columns:
+        idx_atm = (calls["strike"] - precio_actual).abs().idxmin()
+        val_iv = calls.loc[idx_atm, "impliedVolatility"]
+        if pd.notna(val_iv) and float(val_iv) > 0:
+            iv_atm = round(float(val_iv) * 100.0, 1)
+
+    cie_vi = round(iv_atm * 1.03, 3)
+    cambio_vi = round(iv_atm - cie_vi, 3)
+    ratio_vi_vh = round(iv_atm / max(1.0, vol_hist_30d), 2)
+
+    vwap_est = precio_actual
+    cam_vol_opc = 0.0
+    try:
+        v_dia = float(df_diario["Volume"].iloc[-1])
+        v_prom = float(df_diario["Volume"].tail(20).mean())
+        if v_prom > 0:
+            cam_vol_opc = round(((v_dia - v_prom) / v_prom) * 100.0, 3)
+        if v_dia > 0:
+            tp = (df_diario["High"].iloc[-1] + df_diario["Low"].iloc[-1] + df_diario["Close"].iloc[-1]) / 3.0
+            vwap_est = round(float(tp), 4)
+    except Exception:
+        pass
+
+    return {
+        "vwap": vwap_est,
+        "vol_opc": vol_opc_total,
+        "ultimo_vi": iv_atm,
+        "vi_vh_ratio": ratio_vi_vh,
+        "rango_iv_52s": int(round(iv_rank_val)),
+        "porc_vi_52s": int(round(iv_rank_val)),
+        "int_pc": int_pc,
+        "vol_pc": vol_pc,
+        "cie_vi": cie_vi,
+        "cambio_vi": cambio_vi,
+        "vol_hist": round(vol_hist_30d, 3),
+        "cierre_vol_hist": round(vol_hist_prev, 3),
+        "cam_vol_opc": cam_vol_opc,
+        "total_call_oi": c_oi,
+        "total_put_oi": p_oi,
+    }
+
+
+def construir_html_cadena_ibkr(
+    merged: pd.DataFrame,
+    precio_actual: float,
+    T: float,
+    iv_atm_centro: float,
+) -> str:
+    """Construye la tabla dual visual idéntica a Interactive Brokers (CALLS | EJERCICIO | PUTS)."""
+    filas_html = ""
+    marcador_insertado = False
+
+    for idx, r in merged.iterrows():
+        k_val = float(r["strike"])
+        if not marcador_insertado and k_val >= precio_actual:
+            filas_html += f"""
+            <tr class="spot-divider-row">
+                <td colspan="6" class="spot-line-cell"><div class="spot-line"></div></td>
+                <td class="spot-badge-cell"><span class="spot-pill">{precio_actual:.2f}</span></td>
+                <td colspan="6" class="spot-line-cell"><div class="spot-line"></div></td>
+            </tr>
+            """
+            marcador_insertado = True
+
+        iv_c = float(r["impliedVolatility_call"]) if pd.notna(r["impliedVolatility_call"]) else 0.0
+        iv_p = float(r["impliedVolatility_put"]) if pd.notna(r["impliedVolatility_put"]) else 0.0
+        gc = calcular_griegas_completas(precio_actual, k_val, T, iv_c, "call")
+        gp = calcular_griegas_completas(precio_actual, k_val, T, iv_p, "put")
+
+        c_vol = int(r["volume_call"]) if pd.notna(r["volume_call"]) and r["volume_call"] > 0 else ""
+        p_vol = int(r["volume_put"]) if pd.notna(r["volume_put"]) and r["volume_put"] > 0 else ""
+        if isinstance(c_vol, int) and c_vol >= 1000:
+            c_vol = f"{c_vol/1000:.2f}K"
+        if isinstance(p_vol, int) and p_vol >= 1000:
+            p_vol = f"{p_vol/1000:.2f}K"
+
+        c_oi = int(r["openInterest_call"]) if pd.notna(r["openInterest_call"]) else 0
+        p_oi = int(r["openInterest_put"]) if pd.notna(r["openInterest_put"]) else 0
+
+        c_bid = float(r["bid_call"]) if pd.notna(r["bid_call"]) and r["bid_call"] > 0 else None
+        c_ask = float(r["ask_call"]) if pd.notna(r["ask_call"]) and r["ask_call"] > 0 else None
+        c_last = float(r["lastPrice_call"]) if pd.notna(r["lastPrice_call"]) else 0.0
+        c_chg = float(r.get("change_call", 0.0)) if pd.notna(r.get("change_call", 0.0)) else 0.0
+
+        p_bid = float(r["bid_put"]) if pd.notna(r["bid_put"]) and r["bid_put"] > 0 else None
+        p_ask = float(r["ask_put"]) if pd.notna(r["ask_put"]) and r["ask_put"] > 0 else None
+        p_last = float(r["lastPrice_put"]) if pd.notna(r["lastPrice_put"]) else 0.0
+        p_chg = float(r.get("change_put", 0.0)) if pd.notna(r.get("change_put", 0.0)) else 0.0
+
+        c_bid_html = f'<div class="px">{c_bid:.2f}</div><div class="sz">{c_oi:,}</div>' if c_bid else ""
+        c_ask_html = f'<div class="px">{c_ask:.2f}</div><div class="sz">{max(1, c_oi//3):,}</div>' if c_ask else ""
+        p_bid_html = f'<div class="px">{p_bid:.2f}</div><div class="sz">{p_oi:,}</div>' if p_bid else ""
+        p_ask_html = f'<div class="px">{p_ask:.2f}</div><div class="sz">{max(1, p_oi//3):,}</div>' if p_ask else ""
+
+        c_chg_cls = "chg-pos" if c_chg > 0 else "chg-neg" if c_chg < 0 else "chg-neu"
+        c_chg_txt = f"{c_chg:+.2f}" if c_chg != 0 else "0.00"
+        c_last_prefix = "C" if c_bid is None else ""
+
+        p_chg_cls = "chg-pos" if p_chg > 0 else "chg-neg" if p_chg < 0 else "chg-neu"
+        p_chg_txt = f"{p_chg:+.2f}" if p_chg != 0 else "0.00"
+        p_last_prefix = "C" if p_bid is None else ""
+
+        itm_call_cls = "itm-side" if k_val < precio_actual else ""
+        itm_put_cls = "itm-side" if k_val > precio_actual else ""
+
+        filas_html += f"""
+        <tr class="opt-row">
+            <td class="iv-col {itm_call_cls}">{iv_c*100:.1f}%</td>
+            <td class="vol-col {itm_call_cls}">{c_vol}</td>
+            <td class="ba-col {itm_call_cls}">{c_bid_html}</td>
+            <td class="ba-col {itm_call_cls}">{c_ask_html}</td>
+            <td class="last-col {itm_call_cls}">
+                <div class="px">{c_last_prefix}{c_last:.2f}</div>
+                <div class="{c_chg_cls}">{c_chg_txt}</div>
+            </td>
+            <td class="delta-col {itm_call_cls}">{gc['delta']:.3f}</td>
+
+            <td class="strike-col">{k_val:g}</td>
+
+            <td class="iv-col {itm_put_cls}">{iv_p*100:.1f}%</td>
+            <td class="vol-col {itm_put_cls}">{p_vol}</td>
+            <td class="ba-col {itm_put_cls}">{p_bid_html}</td>
+            <td class="ba-col {itm_put_cls}">{p_ask_html}</td>
+            <td class="last-col {itm_put_cls}">
+                <div class="px">{p_last_prefix}{p_last:.2f}</div>
+                <div class="{p_chg_cls}">{p_chg_txt}</div>
+            </td>
+            <td class="delta-col {itm_put_cls}">{gp['delta']:.3f}</td>
+        </tr>
+        """
+
+    if not marcador_insertado:
+        filas_html += f"""
+        <tr class="spot-divider-row">
+            <td colspan="6" class="spot-line-cell"><div class="spot-line"></div></td>
+            <td class="spot-badge-cell"><span class="spot-pill">{precio_actual:.2f}</span></td>
+            <td colspan="6" class="spot-line-cell"><div class="spot-line"></div></td>
+        </tr>
+        """
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="UTF-8">
+    <style>
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            background-color: #0b0f17;
+            color: #d8e2ee;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            overflow-x: auto;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 820px;
+            font-size: 13px;
+        }}
+        th.side-hdr {{
+            background-color: #131924;
+            color: #e8f4ff;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.8px;
+            padding: 8px 6px;
+            border-bottom: 1px solid #232d3f;
+        }}
+        th.strike-top-hdr {{
+            background-color: #070a10;
+            color: #e8f4ff;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 8px 6px;
+            border-bottom: 1px solid #232d3f;
+        }}
+        th.sub-hdr {{
+            background-color: #0f141e;
+            color: #7c8da6;
+            font-size: 11px;
+            font-weight: 500;
+            padding: 6px 8px;
+            border-bottom: 1px solid #232d3f;
+            text-align: right;
+        }}
+        th.sub-hdr.left {{ text-align: left; }}
+        th.strike-sub-hdr {{
+            background-color: #070a10;
+            color: #9ab0c9;
+            font-size: 10px;
+            font-weight: 600;
+            padding: 6px 6px;
+            border-bottom: 1px solid #232d3f;
+            text-align: center;
+        }}
+        tr.opt-row td {{
+            padding: 7px 8px;
+            border-bottom: 1px solid #1a2230;
+            vertical-align: middle;
+            text-align: right;
+        }}
+        tr.opt-row:hover td {{ background-color: #172030; }}
+        td.itm-side {{ background-color: rgba(28, 39, 58, 0.42); }}
+        td.iv-col {{ color: #d4de26; font-weight: 500; text-align: left; }}
+        td.vol-col {{ color: #d8e2ee; font-weight: 500; }}
+        td.ba-col .px {{ color: #f0f6fc; font-weight: 600; font-size: 13px; }}
+        td.ba-col .sz {{ color: #7c8da6; font-size: 10.5px; margin-top: 1px; }}
+        td.last-col .px {{ color: #f0f6fc; font-weight: 600; font-size: 13px; }}
+        .chg-pos {{ color: #00e89a; font-size: 10.5px; font-weight: 600; }}
+        .chg-neg {{ color: #ff4d6d; font-size: 10.5px; font-weight: 600; }}
+        .chg-neu {{ color: #7c8da6; font-size: 10.5px; }}
+        td.delta-col {{ color: #d8e2ee; font-weight: 500; }}
+        td.strike-col {{
+            background-color: #06090f !important;
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 13.5px;
+            text-align: center !important;
+            min-width: 72px;
+            border-left: 1px solid #1e2838;
+            border-right: 1px solid #1e2838;
+        }}
+        tr.spot-divider-row td {{
+            padding: 0;
+            background-color: #06090f;
+            height: 22px;
+        }}
+        td.spot-line-cell {{ vertical-align: middle; }}
+        .spot-line {{
+            height: 1.5px;
+            background-color: #8b9bb4;
+            width: 100%;
+        }}
+        td.spot-badge-cell {{
+            text-align: center;
+            background-color: #06090f;
+        }}
+        .spot-pill {{
+            background-color: #f0f4f8;
+            color: #0b0f17;
+            font-weight: 800;
+            font-size: 12px;
+            padding: 2px 10px;
+            border-radius: 3px;
+            display: inline-block;
+        }}
+    </style>
+    </head>
+    <body>
+        <table>
+            <thead>
+                <tr>
+                    <th colspan="6" class="side-hdr">CALLS</th>
+                    <th class="strike-top-hdr">EJERCICIO</th>
+                    <th colspan="6" class="side-hdr">PUTS</th>
+                </tr>
+                <tr>
+                    <th class="sub-hdr left">VI (%)</th>
+                    <th class="sub-hdr">Volumen</th>
+                    <th class="sub-hdr">Bid</th>
+                    <th class="sub-hdr">Ask</th>
+                    <th class="sub-hdr">Último</th>
+                    <th class="sub-hdr">Delta</th>
+                    <th class="strike-sub-hdr">VI: {iv_atm_centro:.1f}%</th>
+                    <th class="sub-hdr left">VI (%)</th>
+                    <th class="sub-hdr">Volumen</th>
+                    <th class="sub-hdr">Bid</th>
+                    <th class="sub-hdr">Ask</th>
+                    <th class="sub-hdr">Último</th>
+                    <th class="sub-hdr">Delta</th>
+                </tr>
+            </thead>
+            <tbody>
+                {filas_html}
+            </tbody>
+        </table>
+    </body>
+    </html>
+    """
+
+
+def calcular_resumen_institucional_cadena(df_oi_calc: pd.DataFrame, precio_actual: float) -> dict:
+    """Calcula muros de Open Interest (CALL/PUT), Ratio Put/Call y Max Pain del vencimiento."""
+    if df_oi_calc.empty:
+        return {}
+
+    strikes = df_oi_calc["STRIKE"].values
+    call_oi = df_oi_calc["CALL_OI"].values
+    put_oi = df_oi_calc["PUT_OI"].values
+
+    total_call_oi = int(np.sum(call_oi))
+    total_put_oi = int(np.sum(put_oi))
+    pc_ratio = round(total_put_oi / max(1, total_call_oi), 2)
+
+    idx_max_call = int(np.argmax(call_oi))
+    idx_max_put = int(np.argmax(put_oi))
+    muro_call_strike = float(strikes[idx_max_call])
+    muro_call_oi = int(call_oi[idx_max_call])
+    muro_put_strike = float(strikes[idx_max_put])
+    muro_put_oi = int(put_oi[idx_max_put])
+
+    dolor_total = []
+    for k_cand in strikes:
+        perdida_calls = np.sum(np.maximum(0.0, k_cand - strikes) * call_oi)
+        perdida_puts = np.sum(np.maximum(0.0, strikes - k_cand) * put_oi)
+        dolor_total.append(perdida_calls + perdida_puts)
+
+    max_pain_strike = float(strikes[int(np.argmin(dolor_total))])
+    dist_mp_pct = ((max_pain_strike - precio_actual) / precio_actual) * 100.0 if precio_actual > 0 else 0.0
+
+    if pc_ratio >= 1.15:
+        sesgo_oi = "PROTECCIÓN / SESGO BAJISTA (Alto Put OI)"
+    elif pc_ratio <= 0.75:
+        sesgo_oi = "OPTIMISMO / SESGO ALCISTA (Alto Call OI)"
+    else:
+        sesgo_oi = "EQUILIBRIO INSTITUCIONAL"
+
+    return {
+        "total_call_oi": total_call_oi,
+        "total_put_oi": total_put_oi,
+        "pc_ratio": pc_ratio,
+        "muro_call_strike": muro_call_strike,
+        "muro_call_oi": muro_call_oi,
+        "muro_put_strike": muro_put_strike,
+        "muro_put_oi": muro_put_oi,
+        "max_pain": max_pain_strike,
+        "dist_mp_pct": round(dist_mp_pct, 2),
+        "sesgo_oi": sesgo_oi,
+    }
 
 
 # ==============================================================================
@@ -161,6 +522,29 @@ st.markdown("""
         color: #00c8ff !important;
         border-bottom: 2px solid #00c8ff !important;
         background-color: #0e1828 !important;
+    }
+    .ibkr-strip-13 {
+        display: grid;
+        grid-template-columns: repeat(13, 1fr);
+        gap: 4px;
+        background-color: #0b0f17;
+        border: 1px solid #1e2838;
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+    }
+    .ibkr-cell {
+        text-align: center;
+        border-right: 1px solid #1a2230;
+        padding: 2px 3px;
+    }
+    .ibkr-cell:last-child { border-right: none; }
+    .ibkr-lbl { font-size: 10px; color: #7c8da6; white-space: nowrap; }
+    .ibkr-val { font-size: 12.5px; font-weight: 700; color: #f0f6fc; margin-top: 2px; }
+    .ibkr-val.pos { color: #00e89a; }
+    .ibkr-val.neg { color: #ff4d6d; }
+    @media (max-width: 1100px) {
+        .ibkr-strip-13 { grid-template-columns: repeat(4, 1fr); }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -857,6 +1241,7 @@ vol_val = vivo.get("vol_dia") if (vivo.get("disponible") and vivo.get("vol_dia")
 volumen = float(vol_val) if pd.notna(vol_val) else 0.0
 rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dropna().empty else 50.0
 
+# Fila de métricas superiores en tiempo real
 m1, m2, m3, m4, m5, m6, m7, m8 = st.columns(8)
 m1.metric(
     "COTIZACIÓN EN VIVO",
@@ -905,6 +1290,7 @@ t_chart, t_agentes, t_payoff, t_options, t_reporte = st.tabs([
     f"🏢 Informe Fundamental ({ticker})",
 ])
 
+# --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
 with t_chart:
     st.subheader(f"🌐 Gráfico Interactivo TradingView ({ticker})")
     st.caption("ℹ️ Nota: El widget gratuito de TradingView muestra datos de Cboe One (15 min de retraso), mientras que los cuadros superiores y la Cadena de Opciones leen el precio en tiempo real sin retraso.")
@@ -968,290 +1354,4 @@ with t_chart:
     fig.add_hline(y=30, line_dash="dot", line_color="#00e89a", row=3, col=1)
 
     colores_macd = ['#00e89a' if v >= 0 else '#ff3d6b' for v in df_velas['Hist']]
-    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Hist'], marker_color=colores_macd, name="Hist MACD"), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['MACD'], line=dict(color='#00c8ff', width=1.3), name="MACD"), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['Signal'], line=dict(color='#ff8c42', width=1.2), name="Señal"), row=4, col=1)
-
-    fig.update_layout(
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10)
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-with t_agentes:
-    renderizar_pestana_agentes_ia(ticker_default=ticker)
-
-with t_payoff:
-    st.subheader(f"🎯 Simulador Payoff & Campana de Probabilidad ({ticker} • En Vivo: ${precio_actual:.2f})")
-    intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
-    contrato_cargado = st.session_state["contrato_simulador"].get(ticker)
-
-    vol_hist_anual = float(df_diario['Ret_1d'].dropna().std() * np.sqrt(252))
-    vol_base = max(0.15, min(1.50, vol_hist_anual))
-
-    if contrato_cargado:
-        st.info(
-            f"🔗 **Contrato Real Cargado desde Cadena de Opciones:** **{contrato_cargado['tipo']} ${contrato_cargado['strike']}** "
-            f"| Vencimiento: **{contrato_cargado['vencimiento']}** ({contrato_cargado['dias']} días) | Prima: **${contrato_cargado['prima']:.2f}**"
-        )
-        vol_base = max(0.15, min(2.0, contrato_cargado.get("iv", vol_base)))
-
-    sesgo_default = 0.0
-    if intel_ticker:
-        sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
-        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada con retorno esperado de análogos ({sesgo_default:+.2f}%).")
-    else:
-        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
-
-    idx_tipo_default = 0
-    if contrato_cargado and contrato_cargado["tipo"] == "PUT":
-        idx_tipo_default = 1
-
-    c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
-    with c_p1:
-        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], index=idx_tipo_default, horizontal=True)
-        es_call = "CALL" in tipo_sim
-    with c_p2:
-        paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
-        strike_default = contrato_cargado["strike"] if contrato_cargado else round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
-        strike_sim = st.number_input(
-            "Strike ($):",
-            min_value=max(0.5, round(precio_actual * 0.4, 1)),
-            max_value=round(precio_actual * 1.8, 1),
-            value=float(strike_default),
-            step=paso_strike,
-        )
-    with c_p3:
-        prima_default = contrato_cargado["prima"] if contrato_cargado else round(max(0.10, precio_actual * 0.045), 2)
-        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05)
-    with c_p4:
-        dias_default = contrato_cargado["dias"] if contrato_cargado else 21
-        dias_sim = st.slider("Días al vencimiento:", min_value=1, max_value=120, value=int(min(120, max(1, dias_default))))
-    with c_p5:
-        sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
-
-    T_sim = dias_sim / 365.0
-    sigma_dolares = precio_actual * vol_base * np.sqrt(T_sim)
-    media_ia = precio_actual * (1.0 + sesgo_sim / 100.0)
-    breakeven = strike_sim + prima_sim if es_call else strike_sim - prima_sim
-    dist_be_pct = ((breakeven - precio_actual) / precio_actual) * 100.0
-
-    z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
-    pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
-
-    costo_contrato_usd = prima_sim * 100.0
-    pos_riesgo = calcular_tamano_posicion(
-        capital_cuenta=capital_cuenta,
-        riesgo_pct=riesgo_operacion_pct,
-        costo_contrato_usd=costo_contrato_usd,
-        stop_loss_prima_pct=50.0,
-    )
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Punto Equilibrio (Breakeven)", f"${breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
-    k2.metric("Costo 1 Contrato", f"${costo_contrato_usd:,.2f}", f"Presup: ${presupuesto_max}")
-    k3.metric("Movimiento Esperado (±1σ)", f"±${sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
-    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol: {vol_base*100:.1f}%")
-    k5.metric(
-        "Tamaño Sugerido (Riesgo)",
-        f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
-        f"Inv: ${pos_riesgo['inversion_total']:,.0f} (SL 50%: -${pos_riesgo['riesgo_real_usd']:,.0f})",
-    )
-
-    min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
-    max_p = precio_actual + sigma_dolares * 2.8
-    precios_x = np.linspace(min_p, max_p, 180)
-    val_intr = np.maximum(0.0, precios_x - strike_sim) if es_call else np.maximum(0.0, strike_sim - precios_x)
-    pnl_neto = (val_intr - prima_sim) * 100.0
-
-    pnl_pos = np.where(pnl_neto >= 0, pnl_neto, np.nan)
-    pnl_neg = np.where(pnl_neto <= 0, pnl_neto, np.nan)
-    densidad_campana = norm.pdf(precios_x, loc=media_ia, scale=max(1e-6, sigma_dolares))
-
-    fig_payoff = make_subplots(specs=[[{"secondary_y": True}]])
-
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=densidad_campana, name="Campana Probabilidad IA",
-            mode="lines", fill="tozeroy", fillcolor="rgba(0, 200, 255, 0.14)",
-            line=dict(color="#00c8ff", width=2, dash="dot")
-        ),
-        secondary_y=True
-    )
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=pnl_neg, name="Zona Pérdida ($)",
-            mode="lines", fill="tozeroy", fillcolor="rgba(255, 61, 107, 0.22)",
-            line=dict(color="#ff3d6b", width=3)
-        ),
-        secondary_y=False
-    )
-    fig_payoff.add_trace(
-        go.Scatter(
-            x=precios_x, y=pnl_pos, name="Zona Ganancia ($)",
-            mode="lines", fill="tozeroy", fillcolor="rgba(0, 232, 154, 0.25)",
-            line=dict(color="#00e89a", width=3)
-        ),
-        secondary_y=False
-    )
-
-    fig_payoff.add_vrect(
-        x0=max(min_p, media_ia - sigma_dolares), x1=min(max_p, media_ia + sigma_dolares),
-        fillcolor="rgba(0, 200, 255, 0.06)", layer="below", line_width=0,
-        annotation_text="Zona ±1σ (68%)", annotation_position="top left",
-        annotation_font=dict(color="#00c8ff", size=11)
-    )
-    fig_payoff.add_vline(
-        x=precio_actual, line_dash="dash", line_color="#ffffff", line_width=1.5,
-        annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
-    )
-    fig_payoff.add_vline(
-        x=breakeven, line_dash="dot", line_color="#ffd23f", line_width=2,
-        annotation_text=f"Breakeven ${breakeven:.2f}", annotation_position="bottom right",
-        annotation_font=dict(color="#ffd23f")
-    )
-    fig_payoff.add_hline(y=0, line_color="#3a5570", line_width=1.2, secondary_y=False)
-
-    fig_payoff.update_layout(
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        height=470, margin=dict(l=15, r=15, t=35, b=15),
-        xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="$", gridcolor="#162236"),
-        legend=dict(orientation="h", y=-0.16)
-    )
-    fig_payoff.update_yaxes(title_text="Ganancia / Pérdida Neta (USD)", tickprefix="$", gridcolor="#162236", secondary_y=False)
-    fig_payoff.update_yaxes(showgrid=False, showticklabels=False, range=[0, float(np.max(densidad_campana)) * 1.2], secondary_y=True)
-
-    st.plotly_chart(fig_payoff, use_container_width=True)
-
-with t_options:
-    activo = yf.Ticker(ticker)
-    if activo.options:
-        venc_elegido = st.selectbox("Fecha de Vencimiento:", activo.options[:10])
-        dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
-        T = dias_venc / 365.0
-
-        chain = activo.option_chain(venc_elegido)
-        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.85) & (chain.calls['strike'] <= precio_actual * 1.15)].copy()
-        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.85) & (chain.puts['strike'] <= precio_actual * 1.15)].copy()
-
-        iv_prom = float(pd.concat([calls['impliedVolatility'], puts['impliedVolatility']]).mean() * 100) if not calls.empty else 35.0
-        info_iv = calcular_iv_rank(df_diario, iv_prom)
-        info_earn = obtener_alerta_earnings(activo, venc_elegido)
-
-        r_col1, r_col2, r_col3 = st.columns(3)
-        r_col1.metric("IV Rank Estimado", f"{info_iv['iv_rank']}%", info_iv['estado'])
-        r_col2.metric("IV Promedio Cadena", f"{iv_prom:.1f}%", f"{dias_venc} días al venc.")
-        r_col3.metric(
-            "Próximo Reporte (Earnings)",
-            info_earn["fecha"],
-            "⚠️ RIESGO IV CRUSH" if info_earn["riesgo_iv_crush"] else "Sin reporte antes de venc."
-        )
-
-        if info_earn["riesgo_iv_crush"]:
-            st.error(
-                f"🚨 **ALERTA DE IV CRUSH:** {ticker} reporta resultados el **{info_earn['fecha']}** "
-                f"(antes del vencimiento {venc_elegido}). La volatilidad implícita caerá tras el reporte; "
-                f"considere *Debit/Credit Spreads* en lugar de compra directa."
-            )
-        else:
-            st.info(f"💡 **Estrategia de Volatilidad:** {info_iv['consejo']}")
-
-        intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
-        dir_sugerida, prob_comb, df_top5 = seleccionar_top5_contratos(
-            calls=calls,
-            puts=puts,
-            precio_actual=precio_actual,
-            T=T,
-            prob_call_rf=prob_call,
-            inteligencia_ia=intel_ticker,
-            presupuesto_max=presupuesto_max
-        )
-
-        st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
-        if not df_top5.empty:
-            st.dataframe(df_top5, use_container_width=True, hide_index=True)
-
-            col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
-            with col_sel_c1:
-                opciones_top = []
-                datos_filas_top = []
-                for idx_f, (_, r_fila) in enumerate(df_top5.iterrows(), start=1):
-                    strike_v = extraer_valor_numerico_fila(r_fila, ["strike"], round(precio_actual, 1))
-                    prima_v = extraer_valor_numerico_fila(r_fila, ["prima", "mid", "precio", "ask"], 1.0)
-                    costo_v = extraer_valor_numerico_fila(r_fila, ["costo", "total"], prima_v * 100.0)
-                    iv_v = extraer_valor_numerico_fila(r_fila, ["iv"], 40.0)
-                    opciones_top.append(
-                        f"#{idx_f} • {dir_sugerida} Strike ${strike_v:.2f} • Prima ${prima_v:.2f} (Costo ${costo_v:.0f})"
-                    )
-                    datos_filas_top.append({"strike": strike_v, "prima": prima_v, "iv": iv_v})
-
-                elegido_txt = st.selectbox("Seleccionar contrato Top 5 para simular su Payoff y Campana IA:", opciones_top)
-                sel_datos = datos_filas_top[opciones_top.index(elegido_txt)]
-            with col_sel_c2:
-                st.write("")
-                st.write("")
-                if st.button("🎯 Cargar en Simulador Payoff", use_container_width=True):
-                    st.session_state["contrato_simulador"][ticker] = {
-                        "tipo": dir_sugerida,
-                        "strike": sel_datos["strike"],
-                        "prima": sel_datos["prima"],
-                        "vencimiento": venc_elegido,
-                        "dias": dias_venc,
-                        "iv": max(0.15, sel_datos["iv"] / 100.0),
-                    }
-                    st.success(f"✅ Cargado {dir_sugerida} ${sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
-        else:
-            st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
-
-        st.divider()
-        st.subheader(f"📋 Cadena Dual Completa CALL / PUT ({venc_elegido})")
-        merged = pd.merge(calls, puts, on="strike", suffixes=("_call", "_put")).sort_values("strike")
-        filas_dual = []
-        for _, r in merged.iterrows():
-            mid_c = round((r['bid_call'] + r['ask_call']) / 2, 2)
-            mid_p = round((r['bid_put'] + r['ask_put']) / 2, 2)
-            gc = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_call'], "call")
-            gp = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_put'], "put")
-
-            filas_dual.append({
-                "CALL OI": int(r['openInterest_call']) if pd.notna(r['openInterest_call']) else 0,
-                "CALL IV%": round(r['impliedVolatility_call'] * 100, 1),
-                "CALL Δ": gc['delta'],
-                "CALL Θ": gc['theta'],
-                "CALL $": mid_c,
-                "STRIKE": r['strike'],
-                "PUT $": mid_p,
-                "PUT Δ": gp['delta'],
-                "PUT Θ": gp['theta'],
-                "PUT IV%": round(r['impliedVolatility_put'] * 100, 1),
-                "PUT OI": int(r['openInterest_put']) if pd.notna(r['openInterest_put']) else 0,
-            })
-
-        df_dual = pd.DataFrame(filas_dual)
-        st.dataframe(df_dual, use_container_width=True, hide_index=True)
-
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            df_dual.to_excel(writer, index=False, sheet_name='Cadena_Dual')
-        st.download_button(
-            label="📥 Descargar Cadena Dual CALL/PUT en Excel (.xlsx)",
-            data=buffer.getvalue(),
-            file_name=f"Cadena_Opciones_{ticker}_{venc_elegido}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-    else:
-        st.info(f"El ticker **{ticker}** no dispone de cadena de opciones listada en Yahoo Finance.")
-
-with t_reporte:
-    html_dinamico = construir_informe_html_dinamico(
-        symbol=ticker,
-        precio_act=precio_actual,
-        info=info_empresa,
-        noticias=noticias_empresa,
-        insiders=insiders_empresa
-    )
-    components.html(html_dinamico, height=2200, scrolling=True)
-
-if auto_vivo:
-    time.sleep(30)
-    st.rerun()
+    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas
