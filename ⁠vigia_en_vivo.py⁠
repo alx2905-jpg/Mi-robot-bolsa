@@ -4,6 +4,16 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 import yfinance as yf
+
+# Blindaje para GitHub Actions: crea .streamlit/secrets.toml desde env si no existe
+os.makedirs(".streamlit", exist_ok=True)
+if not os.path.exists(".streamlit/secrets.toml"):
+    with open(".streamlit/secrets.toml", "w", encoding="utf-8") as _f:
+        for _k in ["GEMINI_API_KEY", "GROQ_API_KEY", "WHATSAPP_PHONE", "WHATSAPP_APIKEY"]:
+            _val = os.environ.get(_k, "").strip()
+            if _val:
+                _f.write(f'{_k} = "{_val}"\n')
+
 from agente_arqueologo import AgenteArqueologo
 from agente_vigia import AgenteVigíaComparador
 from agente_estructura import AgenteEstructuraMercado
@@ -21,7 +31,7 @@ def cargar_watchlist_dinamica() -> list[str]:
             data = json.load(f)
             return [t.strip().upper() for t in data.get("tickers", []) if t.strip()]
     except Exception as e:
-        print(f"⚠️ Error leyendo watchlist.json: {e}")
+        print(f"Error leyendo watchlist.json: {e}")
         return []
 
 
@@ -30,7 +40,7 @@ def enviar_whatsapp(mensaje: str) -> bool:
     apikey = os.environ.get("WHATSAPP_APIKEY", "").strip()
 
     if not telefono or not apikey:
-        print("⚠️ Canal de WhatsApp pendiente de configurar. Reporte generado:")
+        print("Canal de WhatsApp pendiente de configurar. Reporte generado:")
         print(mensaje)
         return False
 
@@ -39,10 +49,10 @@ def enviar_whatsapp(mensaje: str) -> bool:
         url = f"https://api.callmebot.com/whatsapp.php?phone={telefono}&text={texto_codificado}&apikey={apikey}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
-            print(f"✅ WhatsApp enviado: {resp.read().decode('utf-8', errors='ignore')[:100]}")
+            print(f"WhatsApp enviado: {resp.read().decode('utf-8', errors='ignore')[:100]}")
             return True
     except Exception as e:
-        print(f"❌ Error enviando WhatsApp: {e}")
+        print(f"Error enviando WhatsApp: {e}")
         return False
 
 
@@ -75,7 +85,6 @@ def calcular_pulso_tecnico(ticker: str) -> dict:
 
 
 def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, resistencia: float) -> str:
-    """Lee el precio extendido (pre-market) y genera alerta si hay gap fuerte o ruptura de nivel."""
     try:
         tk = yf.Ticker(ticker)
         df_ext = tk.history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
@@ -86,11 +95,11 @@ def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, res
 
         nota = f"${precio_pre:.2f} ({gap_pct:+.2f}%)"
         if resistencia > 0 and cierre_ant <= resistencia < precio_pre:
-            nota += f" 🚨 ROMPE RESISTENCIA ${resistencia:.2f}"
+            nota += f" ROMPE RESISTENCIA ${resistencia:.2f}"
         elif soporte > 0 and cierre_ant >= soporte > precio_pre:
-            nota += f" 🚨 PIERDE SOPORTE ${soporte:.2f}"
+            nota += f" PIERDE SOPORTE ${soporte:.2f}"
         elif abs(gap_pct) >= 1.5:
-            nota += " ⚡ GAP FUERTE"
+            nota += " GAP FUERTE"
         return nota
     except Exception:
         return "N/D"
@@ -99,17 +108,17 @@ def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, res
 def ejecutar_barrido_autonomo():
     watchlist = cargar_watchlist_dinamica()
     if not watchlist:
-        print("ℹ️ Watchlist vacía. Agrega tickers desde tu app Streamlit para iniciar la vigilancia.")
+        print("Watchlist vacia. Agrega tickers desde tu app Streamlit para iniciar la vigilancia.")
         return
 
-    print(f"🚀 Vigilando tickers elegidos por el usuario: {watchlist}")
+    print(f"Vigilando tickers: {watchlist}")
     arqueologo = AgenteArqueologo()
     vigia = AgenteVigíaComparador()
     experto_smc = AgenteEstructuraMercado()
 
     lineas_reporte = [
-        f"⚡ *OPTIONBOT PRO • RADAR ESTRUCTURAL & IA*",
-        f"🕒 {datetime.now().strftime('%d/%m/%Y %H:%M')} | Activos: {', '.join(watchlist)}\n"
+        "OPTIONBOT PRO - RADAR ESTRUCTURAL & IA",
+        f"{datetime.now().strftime('%d/%m/%Y %H:%M')} | Activos: {', '.join(watchlist)}\n"
     ]
 
     for ticker in watchlist:
@@ -137,18 +146,18 @@ def ejecutar_barrido_autonomo():
             )
 
             bloque = (
-                f"📌 *{ticker}* | Cierre: ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
-                f"• Pre-Mercado: *{info_pre}*\n"
-                f"• Estructura SMC: *{est_smc['estado_estructura']}*\n"
-                f"• Niveles: Soporte ${est_smc['soporte_clave']} | Resist. ${est_smc['resistencia_clave']} ({est_smc['ruptura_nivel']})\n"
-                f"• Técnico: {pulso['senal']} | RSI: {pulso['rsi']}\n"
-                f"• Sentimiento: {diag.get('sentimiento_general')} (Imp: {diag.get('puntaje_impacto')}/10)\n"
-                f"• Prob. Subida: 5D: *{probs['prob_subida_5d']}%* | 15D: *{probs['prob_subida_15d']}%* | 30D: *{probs['prob_subida_30d']}%*\n"
-                f"• Análogo #1: {top1['fecha']} ({top1['similitud_%']}% sim.)\n"
+                f"* {ticker} | Cierre: ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
+                f"  - Pre-Mercado: {info_pre}\n"
+                f"  - Estructura SMC: {est_smc['estado_estructura']}\n"
+                f"  - Niveles: Soporte ${est_smc['soporte_clave']} | Resist. ${est_smc['resistencia_clave']} ({est_smc['ruptura_nivel']})\n"
+                f"  - Tecnico: {pulso['senal']} | RSI: {pulso['rsi']}\n"
+                f"  - Sentimiento: {diag.get('sentimiento_general')} (Imp: {diag.get('puntaje_impacto')}/10)\n"
+                f"  - Prob. Subida: 5D: {probs['prob_subida_5d']}% | 15D: {probs['prob_subida_15d']}% | 30D: {probs['prob_subida_30d']}%\n"
+                f"  - Analogo #1: {top1['fecha']} ({top1['similitud_%']}% sim.)\n"
             )
             lineas_reporte.append(bloque)
         except Exception as e:
-            lineas_reporte.append(f"📌 *{ticker}*: Error de lectura ({str(e)[:50]})\n")
+            lineas_reporte.append(f"* {ticker}: Error de lectura ({str(e)[:50]})\n")
 
     mensaje_final = "\n".join(lineas_reporte)
     print(mensaje_final)
