@@ -633,3 +633,332 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
 
     reemplazos = {
         "__DOMINIO__": dominio,
+        "__SYMBOL__": symbol,
+        "__NOMBRE_EMPRESA__": nombre_empresa,
+        "__EXCHANGE__": exchange,
+        "__SECTOR__": sector,
+        "__INDUSTRIA__": industria,
+        "__RESUMEN__": resumen,
+        "__FECHA_HOY__": datetime.now().strftime("%d/%m/%Y"),
+        "__PRECIO_ACT__": f"${precio_act:.2f}",
+        "__REC_KEY__": rec_key,
+        "__MCAP__": mcap,
+        "__FWD_PE__": fwd_pe,
+        "__TRAIL_PE__": trail_pe,
+        "__REV_GROWTH_STR__": rev_growth_str,
+        "__REV_GROWTH_CLS__": rev_growth_cls,
+        "__TOTAL_REV__": total_rev,
+        "__NET_INCOME__": net_income,
+        "__ROE_STR__": roe_str,
+        "__DIST_ATH__": f"{dist_ath:.1f}%",
+        "__DIST_CLS__": dist_cls,
+        "__HIGH_52__": f"${high_52:.2f}",
+        "__LOW_52__": f"${low_52:.2f}",
+        "__PROFIT_MARGIN__": profit_margin,
+        "__OP_MARGIN__": op_margin,
+        "__TOTAL_CASH__": total_cash,
+        "__TOTAL_DEBT__": total_debt,
+        "__PAIS__": pais,
+        "__EMPLEADOS__": empleados,
+        "__EPS_TRAIL__": eps_trail,
+        "__EPS_FWD__": eps_fwd,
+        "__TARGET_MEAN__": target_mean,
+        "__TARGET_LOW__": target_low,
+        "__TARGET_HIGH__": target_high,
+        "__NEWS_CARDS_HTML__": news_cards_html,
+        "__INSIDER_HTML__": insider_html,
+    }
+
+    resultado = PLANTILLA_HTML_REPORTE
+    for k, v in reemplazos.items():
+        resultado = resultado.replace(k, str(v))
+    return resultado
+
+
+# ==============================================================================
+# 3. EJECUCIÓN PRINCIPAL
+# ==============================================================================
+with st.spinner(f"Analizando datos en vivo y fundamentales de {ticker} ({intervalo})..."):
+    df_diario, df_velas, prob_call, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
+
+if df_diario is None or df_velas is None or df_velas.empty:
+    st.error(f"❌ No se encontraron datos para el ticker **'{ticker}'**. Verifique que el símbolo exista (ej. AAPL, NU, DIS, SPY).")
+    st.stop()
+
+prob_put = 1.0 - prob_call
+ultima_vela = df_velas.dropna(subset=['Close', 'Open', 'High', 'Low']).iloc[-1]
+precio_actual = float(ultima_vela['Close'])
+apertura = float(ultima_vela['Open'])
+maximo = float(ultima_vela['High'])
+minimo = float(ultima_vela['Low'])
+vol_val = ultima_vela['Volume']
+volumen = float(vol_val) if pd.notna(vol_val) else 0.0
+cambio = precio_actual - apertura
+cambio_pct = (cambio / apertura) * 100 if apertura != 0 else 0.0
+rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dropna().empty else 50.0
+macd_actual = float(df_velas['MACD'].dropna().iloc[-1]) if not df_velas['MACD'].dropna().empty else 0.0
+
+# Fila de métricas superiores
+m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
+m1.metric("ÚLTIMO CIERRE", f"${precio_actual:.2f}", f"{cambio:+.2f} ({cambio_pct:+.2f}%)")
+m2.metric("MÁX / MÍN", f"${maximo:.2f} / ${minimo:.2f}")
+m3.metric("VOLUMEN", f"{volumen/1e6:.2f}M")
+m4.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
+m5.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
+m6.metric("RSI (14)", f"{rsi_actual:.1f}")
+m7.metric("MACD", f"{macd_actual:.3f}")
+
+# Alertas de cambio de tendencia
+if bot_activo and len(df_velas) >= 3:
+    e9_prev, e21_prev = df_velas['EMA9'].iloc[-3], df_velas['EMA21'].iloc[-3]
+    e9_curr, e21_curr = df_velas['EMA9'].iloc[-1], df_velas['EMA21'].iloc[-1]
+    if e9_prev < e21_prev and e9_curr > e21_curr and rsi_actual < 65:
+        st.success(f"▲ **ALCISTA ({ticker})**: Cruce EMA9 > EMA21 — Posible CALL | Confianza IA: {prob_call*100:.1f}%")
+    elif e9_prev > e21_prev and e9_curr < e21_curr and rsi_actual > 35:
+        st.error(f"▼ **BAJISTA ({ticker})**: Cruce EMA9 < EMA21 — Posible PUT | Confianza IA: {prob_put*100:.1f}%")
+    elif rsi_actual < 28:
+        st.warning(f"◆ **SOBREVENTA ({ticker})**: RSI {rsi_actual:.1f} — Rebote probable")
+    elif rsi_actual > 72:
+        st.warning(f"◆ **SOBRECOMPRA ({ticker})**: RSI {rsi_actual:.1f} — Corrección probable")
+
+
+# ==============================================================================
+# 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
+# ==============================================================================
+t_chart, t_agentes, t_mc, t_options, t_reporte = st.tabs([
+    "📊 TradingView & Técnico",
+    f"🧠 Agentes IA ({ticker})",
+    "🔮 Monte Carlo (500 Futuros)",
+    "📈 Cadena Opciones (CALL / PUT)",
+    f"🏢 Informe Fundamental ({ticker})",
+])
+
+# --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
+with t_chart:
+    st.subheader(f"🌐 Gráfico Interactivo TradingView en Vivo ({ticker})")
+    tv_interval = "D" if intervalo == "1d" else "60" if intervalo == "1h" else "15" if intervalo == "15m" else "5"
+    tv_html = f"""
+    <!DOCTYPE html>
+    <html style="height:100%;margin:0;padding:0;">
+    <body style="height:100%;margin:0;padding:0;background:#060b12;overflow:hidden;">
+    <div class="tradingview-widget-container" style="height:520px;width:100%;">
+      <div class="tradingview-widget-container__widget" style="height:520px;width:100%;"></div>
+      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+      {{
+        "autosize": false,
+        "width": "100%",
+        "height": 520,
+        "symbol": "{ticker}",
+        "interval": "{tv_interval}",
+        "timezone": "America/Bogota",
+        "theme": "dark",
+        "style": "1",
+        "locale": "es",
+        "backgroundColor": "#060b12",
+        "gridColor": "rgba(22, 34, 54, 0.5)",
+        "allow_symbol_change": true,
+        "calendar": false,
+        "studies": [
+          "STD;EMA",
+          "STD;RSI"
+        ],
+        "support_host": "https://www.tradingview.com"
+      }}
+      </script>
+    </div>
+    </body>
+    </html>
+    """
+    components.html(tv_html, height=530, scrolling=False)
+
+    st.subheader(f"📉 Motor Cuantitativo Interno ({ticker} · {intervalo})")
+    fig = make_subplots(
+        rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025,
+        row_heights=[0.52, 0.14, 0.17, 0.17],
+        subplot_titles=(f"{ticker} · Velas + EMA 9/21", "Volumen", "RSI (14)", "MACD (12, 26, 9)")
+    )
+    fig.add_trace(go.Candlestick(
+        x=df_velas.index, open=df_velas['Open'], high=df_velas['High'],
+        low=df_velas['Low'], close=df_velas['Close'], name="Velas",
+        increasing_line_color='#00e89a', decreasing_line_color='#ff3d6b'
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA9'], line=dict(color='#00c8ff', width=1.4), name="EMA 9"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['EMA21'], line=dict(color='#ffd23f', width=1.4), name="EMA 21"), row=1, col=1)
+
+    colores_vol = ['#00e89a' if c >= o else '#ff3d6b' for c, o in zip(df_velas['Close'], df_velas['Open'])]
+    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Volume'], marker_color=colores_vol, name="Volumen", opacity=0.65), row=2, col=1)
+
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['RSI'], line=dict(color='#00c8ff', width=1.5), name="RSI"), row=3, col=1)
+    fig.add_hline(y=70, line_dash="dot", line_color="#ff3d6b", row=3, col=1)
+    fig.add_hline(y=30, line_dash="dot", line_color="#00e89a", row=3, col=1)
+
+    colores_macd = ['#00e89a' if v >= 0 else '#ff3d6b' for v in df_velas['Hist']]
+    fig.add_trace(go.Bar(x=df_velas.index, y=df_velas['Hist'], marker_color=colores_macd, name="Hist MACD"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['MACD'], line=dict(color='#00c8ff', width=1.3), name="MACD"), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df_velas.index, y=df_velas['Signal'], line=dict(color='#ff8c42', width=1.2), name="Señal"), row=4, col=1)
+
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+        height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10)
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+# --- TAB 2: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
+with t_agentes:
+    renderizar_pestana_agentes_ia(ticker_default=ticker)
+
+# --- TAB 3: SIMULACIÓN MONTE CARLO CONDICIONADA POR RÉGIMEN IA ---
+with t_mc:
+    intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+    col_mc_s1, col_mc_s2 = st.columns([2, 1.5])
+    with col_mc_s1:
+        dias_proy = st.slider("Horizonte de proyección (días):", min_value=5, max_value=45, value=21)
+    with col_mc_s2:
+        usar_regimen_ia = st.toggle(
+            "🧠 Condicionar con Análogos Históricos IA",
+            value=bool(intel_ticker),
+            disabled=not bool(intel_ticker),
+            help="Ejecute primero la pestaña 'Agentes IA' para ajustar la deriva con los análogos históricos."
+        )
+
+    retornos = np.log(df_diario['Close'] / df_diario['Close'].shift(1)).dropna()
+    media, vol = retornos.mean(), retornos.std()
+
+    if usar_regimen_ia and intel_ticker:
+        ret_30d_ia = intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0) / 100.0
+        media_ia = np.log(max(0.2, 1.0 + ret_30d_ia)) / 30.0
+        media = 0.5 * media + 0.5 * media_ia
+        st.success(f"🧠 **Modo Régimen IA Activo:** Deriva ajustada con retorno histórico análogo a 30D ({ret_30d_ia*100:+.2f}%).")
+    elif not intel_ticker:
+        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para calibrar esta simulación con eventos históricos similares.")
+
+    np.random.seed(42)
+    caminos = np.zeros((dias_proy, 500))
+    caminos[0] = precio_actual
+    for t in range(1, dias_proy):
+        caminos[t] = caminos[t - 1] * np.exp((media - 0.5 * vol ** 2) + vol * np.random.normal(0, 1, 500))
+
+    ruta_acertada = np.median(caminos, axis=1)
+    p95 = np.percentile(caminos, 95, axis=1)
+    p5 = np.percentile(caminos, 5, axis=1)
+
+    mc1, mc2, mc3 = st.columns(3)
+    mc1.metric("Ruta Más Acertada (Mediana)", f"${ruta_acertada[-1]:.2f}", f"{((ruta_acertada[-1]/precio_actual)-1)*100:+.2f}%")
+    mc2.metric("Escenario Optimista (P95)", f"${p95[-1]:.2f}")
+    mc3.metric("Límite de Riesgo (P5)", f"${p5[-1]:.2f}")
+
+    fig_mc = go.Figure()
+    eje_x = list(range(dias_proy))
+    for i in range(75):
+        fig_mc.add_trace(go.Scatter(x=eje_x, y=caminos[:, i], mode='lines', line=dict(color='rgba(184,208,232,0.08)', width=1), showlegend=False))
+    fig_mc.add_trace(go.Scatter(x=eje_x, y=p95, mode='lines', line=dict(color='#00c8ff', dash='dash'), name=f'Optimista (${p95[-1]:.2f})'))
+    fig_mc.add_trace(go.Scatter(x=eje_x, y=ruta_acertada, mode='lines', line=dict(color='#00e89a', width=3), name=f'Ruta Más Acertada (${ruta_acertada[-1]:.2f})'))
+    fig_mc.add_trace(go.Scatter(x=eje_x, y=p5, mode='lines', line=dict(color='#ff3d6b', dash='dash'), name=f'Soporte Riesgo (${p5[-1]:.2f})'))
+
+    fig_mc.update_layout(
+        title=f"Simulación Monte Carlo (500 Escenarios) • {ticker} a {dias_proy} días",
+        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+        xaxis_title="Días hacia el futuro", yaxis_title="Precio (USD)", height=460
+    )
+    st.plotly_chart(fig_mc, use_container_width=True)
+
+# --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + IV RANK + CADENA DUAL ---
+with t_options:
+    activo = yf.Ticker(ticker)
+    if activo.options:
+        venc_elegido = st.selectbox("Fecha de Vencimiento:", activo.options[:10])
+        dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
+        T = dias_venc / 365.0
+
+        chain = activo.option_chain(venc_elegido)
+        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.85) & (chain.calls['strike'] <= precio_actual * 1.15)].copy()
+        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.85) & (chain.puts['strike'] <= precio_actual * 1.15)].copy()
+
+        iv_prom = float(pd.concat([calls['impliedVolatility'], puts['impliedVolatility']]).mean() * 100) if not calls.empty else 35.0
+        info_iv = calcular_iv_rank(df_diario, iv_prom)
+        info_earn = obtener_alerta_earnings(activo, venc_elegido)
+
+        r_col1, r_col2, r_col3 = st.columns(3)
+        r_col1.metric("IV Rank Estimado", f"{info_iv['iv_rank']}%", info_iv['estado'])
+        r_col2.metric("IV Promedio Cadena", f"{iv_prom:.1f}%", f"{dias_venc} días al venc.")
+        r_col3.metric(
+            "Próximo Reporte (Earnings)",
+            info_earn["fecha"],
+            "⚠️ RIESGO IV CRUSH" if info_earn["riesgo_iv_crush"] else "Sin reporte antes de venc."
+        )
+
+        if info_earn["riesgo_iv_crush"]:
+            st.error(
+                f"🚨 **ALERTA DE IV CRUSH:** {ticker} reporta resultados el **{info_earn['fecha']}** "
+                f"(antes del vencimiento {venc_elegido}). La volatilidad implícita caerá tras el reporte; "
+                f"considere *Debit/Credit Spreads* en lugar de compra directa."
+            )
+        else:
+            st.info(f"💡 **Estrategia de Volatilidad:** {info_iv['consejo']}")
+
+        intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+        dir_sugerida, prob_comb, df_top5 = seleccionar_top5_contratos(
+            calls=calls,
+            puts=puts,
+            precio_actual=precio_actual,
+            T=T,
+            prob_call_rf=prob_call,
+            inteligencia_ia=intel_ticker,
+            presupuesto_max=presupuesto_max
+        )
+
+        st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
+        if not df_top5.empty:
+            st.dataframe(df_top5, use_container_width=True, hide_index=True)
+        else:
+            st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
+
+        st.divider()
+        st.subheader(f"📋 Cadena Dual Completa CALL / PUT ({venc_elegido})")
+        merged = pd.merge(calls, puts, on="strike", suffixes=("_call", "_put")).sort_values("strike")
+        filas_dual = []
+        for _, r in merged.iterrows():
+            mid_c = round((r['bid_call'] + r['ask_call']) / 2, 2)
+            mid_p = round((r['bid_put'] + r['ask_put']) / 2, 2)
+            gc = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_call'], "call")
+            gp = calcular_griegas_completas(precio_actual, r['strike'], T, r['impliedVolatility_put'], "put")
+
+            filas_dual.append({
+                "CALL OI": int(r['openInterest_call']) if pd.notna(r['openInterest_call']) else 0,
+                "CALL IV%": round(r['impliedVolatility_call'] * 100, 1),
+                "CALL Δ": gc['delta'],
+                "CALL Θ": gc['theta'],
+                "CALL $": mid_c,
+                "STRIKE": r['strike'],
+                "PUT $": mid_p,
+                "PUT Δ": gp['delta'],
+                "PUT Θ": gp['theta'],
+                "PUT IV%": round(r['impliedVolatility_put'] * 100, 1),
+                "PUT OI": int(r['openInterest_put']) if pd.notna(r['openInterest_put']) else 0,
+            })
+
+        df_dual = pd.DataFrame(filas_dual)
+        st.dataframe(df_dual, use_container_width=True, hide_index=True)
+
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+            df_dual.to_excel(writer, index=False, sheet_name='Cadena_Dual')
+        st.download_button(
+            label="📥 Descargar Cadena Dual CALL/PUT en Excel (.xlsx)",
+            data=buffer.getvalue(),
+            file_name=f"Cadena_Opciones_{ticker}_{venc_elegido}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    else:
+        st.info(f"El ticker **{ticker}** no dispone de cadena de opciones listada en Yahoo Finance.")
+
+# --- TAB 5: INFORME FUNDAMENTAL DINÁMICO ---
+with t_reporte:
+    html_dinamico = construir_informe_html_dinamico(
+        symbol=ticker,
+        precio_act=precio_actual,
+        info=info_empresa,
+        noticias=noticias_empresa,
+        insiders=insiders_empresa
+    )
+    components.html(html_dinamico, height=2200, scrolling=True)
