@@ -28,7 +28,11 @@ jobs:
       - name: Instalar dependencias
         run: |
           pip install --upgrade pip
-          pip install -r requirements.txt
+          if [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          elif [ -f "Mi-robot-bolsa/requirements.txt" ]; then
+            pip install -r Mi-robot-bolsa/requirements.txt
+          fi
 
       - name: Ejecutar Radar IA
         env:
@@ -38,4 +42,11 @@ jobs:
           WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
           MANUAL_TICKERS: ${{ github.event.inputs.tickers_manual }}
         run: |
-          python vigia_en_vivo.py
+          if [ -f "vigia_en_vivo.py" ]; then
+            python vigia_en_vivo.py
+          elif [ -f "Mi-robot-bolsa/vigia_en_vivo.py" ]; then
+            cd Mi-robot-bolsa && python vigia_en_vivo.py
+          else
+            echo "Archivos encontrados:" && ls -la && ls -la Mi-robot-bolsa 2>/dev/null || true
+            exit 1
+          fi
