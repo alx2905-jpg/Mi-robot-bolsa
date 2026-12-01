@@ -1,3 +1,4 @@
+```python
 import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
@@ -96,7 +97,7 @@ def sincronizar_watchlist_github(lista_tickers: list[str]) -> bool:
 col_logo, col_status = st.columns([4, 1])
 with col_logo:
     st.title("⚡ OPTIONBOT PRO • QUANT & OPTIONS ENGINE")
-    st.caption("TradingView Live • Agentes IA Históricos • Monte Carlo Régimen IA • Selector Opciones • Fundamentales")
+    st.caption("TradingView Live • Agentes IA Históricos • Payoff & Campana IA • Selector Opciones • Fundamentales")
 with col_status:
     bot_activo = st.toggle("🟢 BOT MONITOR", value=True)
 
@@ -512,7 +513,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
           <ul>
             <li><b>Rango anual:</b> El activo cotiza entre un soporte anual de <b>__LOW_52__</b> y una resistencia máxima de <b>__HIGH_52__</b>.</li>
             <li><b>Objetivo institucional:</b> El consenso de analistas proyecta un valor razonable medio de <b>__TARGET_MEAN__</b> (máximo estimado en <b>__TARGET_HIGH__</b>).</li>
-            <li><b>Sincronización multi-pestaña:</b> Puede contrastar estos niveles fundamentales con el gráfico interactivo de TradingView (Pestaña 1), los Agentes IA (Pestaña 2) y Monte Carlo (Pestaña 3).</li>
+            <li><b>Sincronización multi-pestaña:</b> Puede contrastar estos niveles fundamentales con el gráfico interactivo de TradingView (Pestaña 1), los Agentes IA (Pestaña 2) y el Simulador Payoff (Pestaña 3).</li>
           </ul>
         </div>
       </div>
@@ -725,10 +726,10 @@ if bot_activo and len(df_velas) >= 3:
 # ==============================================================================
 # 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
 # ==============================================================================
-t_chart, t_agentes, t_mc, t_options, t_reporte = st.tabs([
+t_chart, t_agentes, t_payoff, t_options, t_reporte = st.tabs([
     "📊 TradingView & Técnico",
     f"🧠 Agentes IA ({ticker})",
-    "🔮 Monte Carlo (500 Futuros)",
+    "🎯 Payoff & Campana IA",
     "📈 Cadena Opciones (CALL / PUT)",
     f"🏢 Informe Fundamental ({ticker})",
 ])
@@ -807,60 +808,128 @@ with t_chart:
 with t_agentes:
     renderizar_pestana_agentes_ia(ticker_default=ticker)
 
-# --- TAB 3: SIMULACIÓN MONTE CARLO CONDICIONADA POR RÉGIMEN IA ---
-with t_mc:
+# --- TAB 3: SIMULADOR PAYOFF + CAMPANA DE PROBABILIDAD IA ---
+with t_payoff:
+    st.subheader(f"🎯 Simulador Payoff & Campana de Probabilidad ({ticker} • Actual: ${precio_actual:.2f})")
     intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
-    col_mc_s1, col_mc_s2 = st.columns([2, 1.5])
-    with col_mc_s1:
-        dias_proy = st.slider("Horizonte de proyección (días):", min_value=5, max_value=45, value=21)
-    with col_mc_s2:
-        usar_regimen_ia = st.toggle(
-            "🧠 Condicionar con Análogos Históricos IA",
-            value=bool(intel_ticker),
-            disabled=not bool(intel_ticker),
-            help="Ejecute primero la pestaña 'Agentes IA' para ajustar la deriva con los análogos históricos."
+    vol_hist_anual = float(df_diario['Ret_1d'].dropna().std() * np.sqrt(252))
+    vol_base = max(0.15, min(1.50, vol_hist_anual))
+
+    sesgo_default = 0.0
+    if intel_ticker:
+        sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
+        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada automáticamente con retorno esperado de análogos ({sesgo_default:+.2f}%).")
+    else:
+        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
+
+    c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
+    with c_p1:
+        tipo_sim = st.radio("Contrato:", ["CALL ▲", "PUT ▼"], horizontal=True)
+        es_call = "CALL" in tipo_sim
+    with c_p2:
+        paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
+        strike_default = round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
+        strike_sim = st.number_input(
+            "Strike ($):",
+            min_value=max(0.5, round(precio_actual * 0.5, 1)),
+            max_value=round(precio_actual * 1.6, 1),
+            value=float(strike_default),
+            step=paso_strike,
         )
+    with c_p3:
+        prima_default = round(max(0.10, precio_actual * 0.045), 2)
+        prima_sim = st.number_input("Prima ($/acción):", min_value=0.05, max_value=100.0, value=prima_default, step=0.05)
+    with c_p4:
+        dias_sim = st.slider("Días al vencimiento:", min_value=3, max_value=60, value=21)
+    with c_p5:
+        sesgo_sim = st.slider("Sesgo IA (%):", min_value=-15.0, max_value=15.0, value=round(sesgo_default, 1), step=0.5)
 
-    retornos = np.log(df_diario['Close'] / df_diario['Close'].shift(1)).dropna()
-    media, vol = retornos.mean(), retornos.std()
+    # Cálculos matemáticos Payoff + Campana Normal
+    T_sim = dias_sim / 365.0
+    sigma_dolares = precio_actual * vol_base * np.sqrt(T_sim)
+    media_ia = precio_actual * (1.0 + sesgo_sim / 100.0)
+    breakeven = strike_sim + prima_sim if es_call else strike_sim - prima_sim
+    dist_be_pct = ((breakeven - precio_actual) / precio_actual) * 100.0
 
-    if usar_regimen_ia and intel_ticker:
-        ret_30d_ia = intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0) / 100.0
-        media_ia = np.log(max(0.2, 1.0 + ret_30d_ia)) / 30.0
-        media = 0.5 * media + 0.5 * media_ia
-        st.success(f"🧠 **Modo Régimen IA Activo:** Deriva ajustada con retorno histórico análogo a 30D ({ret_30d_ia*100:+.2f}%).")
-    elif not intel_ticker:
-        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para calibrar esta simulación con eventos históricos similares.")
+    z_score = (breakeven - media_ia) / max(1e-6, sigma_dolares)
+    pop_ia = (1.0 - norm.cdf(z_score)) * 100.0 if es_call else norm.cdf(z_score) * 100.0
 
-    np.random.seed(42)
-    caminos = np.zeros((dias_proy, 500))
-    caminos[0] = precio_actual
-    for t in range(1, dias_proy):
-        caminos[t] = caminos[t - 1] * np.exp((media - 0.5 * vol ** 2) + vol * np.random.normal(0, 1, 500))
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Punto Equilibrio (Breakeven)", f"${breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
+    k2.metric("Riesgo Máximo (1 Contrato)", f"-${prima_sim * 100:,.2f}", "Limitado a la prima")
+    k3.metric("Movimiento Esperado (±1σ)", f"±${sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
+    k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol. Base: {vol_base*100:.1f}%")
 
-    ruta_acertada = np.median(caminos, axis=1)
-    p95 = np.percentile(caminos, 95, axis=1)
-    p5 = np.percentile(caminos, 5, axis=1)
+    min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
+    max_p = precio_actual + sigma_dolares * 2.8
+    precios_x = np.linspace(min_p, max_p, 180)
+    val_intr = np.maximum(0.0, precios_x - strike_sim) if es_call else np.maximum(0.0, strike_sim - precios_x)
+    pnl_neto = (val_intr - prima_sim) * 100.0
 
-    mc1, mc2, mc3 = st.columns(3)
-    mc1.metric("Ruta Más Acertada (Mediana)", f"${ruta_acertada[-1]:.2f}", f"{((ruta_acertada[-1]/precio_actual)-1)*100:+.2f}%")
-    mc2.metric("Escenario Optimista (P95)", f"${p95[-1]:.2f}")
-    mc3.metric("Límite de Riesgo (P5)", f"${p5[-1]:.2f}")
+    pnl_pos = np.where(pnl_neto >= 0, pnl_neto, np.nan)
+    pnl_neg = np.where(pnl_neto <= 0, pnl_neto, np.nan)
+    densidad_campana = norm.pdf(precios_x, loc=media_ia, scale=max(1e-6, sigma_dolares))
 
-    fig_mc = go.Figure()
-    eje_x = list(range(dias_proy))
-    for i in range(75):
-        fig_mc.add_trace(go.Scatter(x=eje_x, y=caminos[:, i], mode='lines', line=dict(color='rgba(184,208,232,0.08)', width=1), showlegend=False))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=p95, mode='lines', line=dict(color='#00c8ff', dash='dash'), name=f'Optimista (${p95[-1]:.2f})'))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=ruta_acertada, mode='lines', line=dict(color='#00e89a', width=3), name=f'Ruta Más Acertada (${ruta_acertada[-1]:.2f})'))
-    fig_mc.add_trace(go.Scatter(x=eje_x, y=p5, mode='lines', line=dict(color='#ff3d6b', dash='dash'), name=f'Soporte Riesgo (${p5[-1]:.2f})'))
+    fig_payoff = make_subplots(specs=[[{"secondary_y": True}]])
 
-    fig_mc.update_layout(
-        title=f"Simulación Monte Carlo (500 Escenarios) • {ticker} a {dias_proy} días",
-        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
-        xaxis_title="Días hacia el futuro", yaxis_title="Precio (USD)", height=460
+    # Campana de probabilidad en eje secundario
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=densidad_campana, name="Campana Probabilidad IA",
+            mode="lines", fill="tozeroy", fillcolor="rgba(0, 200, 255, 0.14)",
+            line=dict(color="#00c8ff", width=2, dash="dot")
+        ),
+        secondary_y=True
     )
-    st.plotly_chart(fig_mc, use_container_width=True)
+
+    # Curva Payoff Pérdida / Ganancia
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=pnl_neg, name="Zona Pérdida ($)",
+            mode="lines", fill="tozeroy", fillcolor="rgba(255, 61, 107, 0.22)",
+            line=dict(color="#ff3d6b", width=3)
+        ),
+        secondary_y=False
+    )
+    fig_payoff.add_trace(
+        go.Scatter(
+            x=precios_x, y=pnl_pos, name="Zona Ganancia ($)",
+            mode="lines", fill="tozeroy", fillcolor="rgba(0, 232, 154, 0.25)",
+            line=dict(color="#00e89a", width=3)
+        ),
+        secondary_y=False
+    )
+
+    # Banda ±1 Sigma
+    fig_payoff.add_vrect(
+        x0=max(min_p, media_ia - sigma_dolares), x1=min(max_p, media_ia + sigma_dolares),
+        fillcolor="rgba(0, 200, 255, 0.06)", layer="below", line_width=0,
+        annotation_text="Zona ±1σ (68%)", annotation_position="top left",
+        annotation_font=dict(color="#00c8ff", size=11)
+    )
+
+    # Líneas verticales clave
+    fig_payoff.add_vline(
+        x=precio_actual, line_dash="dash", line_color="#ffffff", line_width=1.5,
+        annotation_text=f"Actual ${precio_actual:.2f}", annotation_position="top"
+    )
+    fig_payoff.add_vline(
+        x=breakeven, line_dash="dot", line_color="#ffd23f", line_width=2,
+        annotation_text=f"Breakeven ${breakeven:.2f}", annotation_position="bottom right",
+        annotation_font=dict(color="#ffd23f")
+    )
+    fig_payoff.add_hline(y=0, line_color="#3a5570", line_width=1.2, secondary_y=False)
+
+    fig_payoff.update_layout(
+        template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+        height=470, margin=dict(l=15, r=15, t=35, b=15),
+        xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="$", gridcolor="#162236"),
+        legend=dict(orientation="h", y=-0.16)
+    )
+    fig_payoff.update_yaxes(title_text="Ganancia / Pérdida Neta (USD)", tickprefix="$", gridcolor="#162236", secondary_y=False)
+    fig_payoff.update_yaxes(showgrid=False, showticklabels=False, range=[0, float(np.max(densidad_campana)) * 1.2], secondary_y=True)
+
+    st.plotly_chart(fig_payoff, use_container_width=True)
 
 # --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + IV RANK + CADENA DUAL ---
 with t_options:
@@ -962,3 +1031,5 @@ with t_reporte:
         insiders=insiders_empresa
     )
     components.html(html_dinamico, height=2200, scrolling=True)
+
+```
