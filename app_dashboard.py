@@ -15,6 +15,7 @@ import io
 import os
 import json
 import base64
+import hashlib
 import urllib.request
 from vista_agentes_ia import renderizar_pestana_agentes_ia
 from selector_opciones import (
@@ -24,78 +25,107 @@ seleccionar_top5_contratos,
 )
 from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 ==============================================================================
-IDENTIDAD CROMÁTICA CORPORATIVA POR MARCA + NEUTRO INSTITUCIONAL
+IDENTIDAD CROMÁTICA CORPORATIVA DINÁMICA POR TICKER
 ==============================================================================
-PALETAS_MARCA = {
+PALETAS_CORPORATIVAS = {
 "NU": {"nombre": "Nubank Violet", "primario": "#820AD1", "secundario": "#A855F7", "texto_contraste": "#FFFFFF"},
-"TSLA": {"nombre": "Tesla Crimson", "primario": "#E31937", "secundario": "#FF5A5F", "texto_contraste": "#FFFFFF"},
-"AMZN": {"nombre": "Amazon Prime Orange", "primario": "#FF9900", "secundario": "#FBBF24", "texto_contraste": "#060B12"},
-"NFLX": {"nombre": "Netflix Red", "primario": "#E50914", "secundario": "#F87171", "texto_contraste": "#FFFFFF"},
-"AAPL": {"nombre": "Apple Blue", "primario": "#0071E3", "secundario": "#38BDF8", "texto_contraste": "#FFFFFF"},
-"NVDA": {"nombre": "NVIDIA Green", "primario": "#76B900", "secundario": "#A3E635", "texto_contraste": "#060B12"},
+"AAPL": {"nombre": "Apple Titanium", "primario": "#A2AAAD", "secundario": "#E2E8F0", "texto_contraste": "#060B12"},
 "MSFT": {"nombre": "Microsoft Azure", "primario": "#00A4EF", "secundario": "#7FBA00", "texto_contraste": "#060B12"},
+"NVDA": {"nombre": "NVIDIA Green", "primario": "#76B900", "secundario": "#A3E635", "texto_contraste": "#060B12"},
+"TSLA": {"nombre": "Tesla Crimson", "primario": "#E82127", "secundario": "#FF5A5F", "texto_contraste": "#FFFFFF"},
+"AMZN": {"nombre": "Amazon Prime Orange", "primario": "#FF9900", "secundario": "#FBBF24", "texto_contraste": "#060B12"},
 "GOOGL": {"nombre": "Google Blue", "primario": "#4285F4", "secundario": "#34A853", "texto_contraste": "#FFFFFF"},
 "GOOG": {"nombre": "Google Blue", "primario": "#4285F4", "secundario": "#34A853", "texto_contraste": "#FFFFFF"},
 "META": {"nombre": "Meta Horizon Blue", "primario": "#0668E1", "secundario": "#38BDF8", "texto_contraste": "#FFFFFF"},
+"NFLX": {"nombre": "Netflix Red", "primario": "#E50914", "secundario": "#F87171", "texto_contraste": "#FFFFFF"},
 "DIS": {"nombre": "Disney Royal Blue", "primario": "#006E99", "secundario": "#38BDF8", "texto_contraste": "#FFFFFF"},
 "MELI": {"nombre": "Mercado Libre Gold", "primario": "#FFE600", "secundario": "#3483FA", "texto_contraste": "#060B12"},
 "AMD": {"nombre": "AMD Radeon Red", "primario": "#ED1C24", "secundario": "#00C8FF", "texto_contraste": "#FFFFFF"},
 "INTC": {"nombre": "Intel Classic Blue", "primario": "#0071C5", "secundario": "#38BDF8", "texto_contraste": "#FFFFFF"},
-"PLTR": {"nombre": "Palantir Cyan", "primario": "#00C8FF", "secundario": "#94A3B8", "texto_contraste": "#060B12"},
+"PLTR": {"nombre": "Palantir Obsidian Cyan", "primario": "#00C8FF", "secundario": "#94A3B8", "texto_contraste": "#060B12"},
 "COIN": {"nombre": "Coinbase Blue", "primario": "#0052FF", "secundario": "#60A5FA", "texto_contraste": "#FFFFFF"},
 "PYPL": {"nombre": "PayPal Indigo", "primario": "#0070BA", "secundario": "#003087", "texto_contraste": "#FFFFFF"},
 "SQ": {"nombre": "Block Cash Green", "primario": "#00D632", "secundario": "#4ADE80", "texto_contraste": "#060B12"},
 "XYZ": {"nombre": "Block Cash Green", "primario": "#00D632", "secundario": "#4ADE80", "texto_contraste": "#060B12"},
 "SHOP": {"nombre": "Shopify Emerald", "primario": "#95BF47", "secundario": "#BEF264", "texto_contraste": "#060B12"},
 "SPOT": {"nombre": "Spotify Green", "primario": "#1DB954", "secundario": "#4ADE80", "texto_contraste": "#060B12"},
+"UBER": {"nombre": "Uber Monochrome", "primario": "#E2E8F0", "secundario": "#38BDF8", "texto_contraste": "#060B12"},
 "ABNB": {"nombre": "Airbnb Rausch", "primario": "#FF5A5F", "secundario": "#FDA4AF", "texto_contraste": "#FFFFFF"},
-"BA": {"nombre": "Boeing Blue", "primario": "#0039A6", "secundario": "#60A5FA", "texto_contraste": "#FFFFFF"},
-"JPM": {"nombre": "JPMorgan Blue", "primario": "#117ACA", "secundario": "#60A5FA", "texto_contraste": "#FFFFFF"},
+"BA": {"nombre": "Boeing Aerospace Blue", "primario": "#0039A6", "secundario": "#60A5FA", "texto_contraste": "#FFFFFF"},
+"JPM": {"nombre": "JPMorgan Chase Blue", "primario": "#117ACA", "secundario": "#60A5FA", "texto_contraste": "#FFFFFF"},
 "BAC": {"nombre": "Bank of America Red", "primario": "#E31837", "secundario": "#3B82F6", "texto_contraste": "#FFFFFF"},
-"V": {"nombre": "Visa Blue", "primario": "#1A1F71", "secundario": "#F7B600", "texto_contraste": "#FFFFFF"},
+"V": {"nombre": "Visa Gold & Blue", "primario": "#1A1F71", "secundario": "#F7B600", "texto_contraste": "#FFFFFF"},
 "MA": {"nombre": "Mastercard Orange", "primario": "#EB001B", "secundario": "#F79E1B", "texto_contraste": "#FFFFFF"},
 "KO": {"nombre": "Coca-Cola Red", "primario": "#F40009", "secundario": "#FCA5A5", "texto_contraste": "#FFFFFF"},
-"PEP": {"nombre": "Pepsi Blue", "primario": "#004B93", "secundario": "#E32934", "texto_contraste": "#FFFFFF"},
-"MCD": {"nombre": "McDonald's Gold", "primario": "#FFC72C", "secundario": "#DA291C", "texto_contraste": "#060B12"},
-"SBUX": {"nombre": "Starbucks Green", "primario": "#00704A", "secundario": "#34D399", "texto_contraste": "#FFFFFF"},
+"PEP": {"nombre": "Pepsi Electric Blue", "primario": "#004B93", "secundario": "#E32934", "texto_contraste": "#FFFFFF"},
+"MCD": {"nombre": "McDonald's Golden Arches", "primario": "#FFC72C", "secundario": "#DA291C", "texto_contraste": "#060B12"},
+"SBUX": {"nombre": "Starbucks Siren Green", "primario": "#00704A", "secundario": "#34D399", "texto_contraste": "#FFFFFF"},
 "NKE": {"nombre": "Nike Volt", "primario": "#CEFF00", "secundario": "#F8FAFC", "texto_contraste": "#060B12"},
-"WMT": {"nombre": "Walmart Blue", "primario": "#0071CE", "secundario": "#FFC220", "texto_contraste": "#FFFFFF"},
-"COST": {"nombre": "Costco Red", "primario": "#E31837", "secundario": "#005DAA", "texto_contraste": "#FFFFFF"},
+"WMT": {"nombre": "Walmart Spark Blue", "primario": "#0071CE", "secundario": "#FFC220", "texto_contraste": "#FFFFFF"},
+"COST": {"nombre": "Costco Wholesale Red", "primario": "#E31837", "secundario": "#005DAA", "texto_contraste": "#FFFFFF"},
 "XOM": {"nombre": "ExxonMobil Red", "primario": "#ED1B2E", "secundario": "#94A3B8", "texto_contraste": "#FFFFFF"},
 "CVX": {"nombre": "Chevron Blue", "primario": "#0054A4", "secundario": "#ED1C24", "texto_contraste": "#FFFFFF"},
 "BABA": {"nombre": "Alibaba Orange", "primario": "#FF6A00", "secundario": "#FDBA74", "texto_contraste": "#060B12"},
-"PBR": {"nombre": "Petrobras Green", "primario": "#008542", "secundario": "#FDC82F", "texto_contraste": "#FFFFFF"},
+"PBR": {"nombre": "Petrobras Green & Gold", "primario": "#008542", "secundario": "#FDC82F", "texto_contraste": "#FFFFFF"},
 "VALE": {"nombre": "Vale Teal", "primario": "#007E7A", "secundario": "#ECB11F", "texto_contraste": "#FFFFFF"},
-"EC": {"nombre": "Ecopetrol Gold", "primario": "#C4D600", "secundario": "#006838", "texto_contraste": "#060B12"},
+"EC": {"nombre": "Ecopetrol Iguana Gold", "primario": "#C4D600", "secundario": "#006838", "texto_contraste": "#060B12"},
 "CIB": {"nombre": "Bancolombia Yellow", "primario": "#FDDA24", "secundario": "#00C389", "texto_contraste": "#060B12"},
-"SPY": {"nombre": "S&P 500 Emerald", "primario": "#00A86B", "secundario": "#34D399", "texto_contraste": "#FFFFFF"},
-"QQQ": {"nombre": "Nasdaq Blue", "primario": "#0057B8", "secundario": "#00C8FF", "texto_contraste": "#FFFFFF"},
-}
-TEMA_NEUTRO_INSTITUCIONAL = {
-"nombre": "Neutro Institucional",
-"primario": "#3B82F6",
-"secundario": "#1E293B",
-"texto_contraste": "#FFFFFF",
+"SPY": {"nombre": "S&P 500 SPDR Emerald", "primario": "#00A86B", "secundario": "#34D399", "texto_contraste": "#FFFFFF"},
+"QQQ": {"nombre": "Invesco Nasdaq Blue", "primario": "#0057B8", "secundario": "#00C8FF", "texto_contraste": "#FFFFFF"},
+"IWM": {"nombre": "Russell 2000 Coral", "primario": "#FF6B6B", "secundario": "#FBBF24", "texto_contraste": "#060B12"},
 }
 def hex_a_rgba(hex_color: str, alpha: float) -> str:
 h = hex_color.lstrip("#")
 if len(h) != 6:
-return f"rgba(59, 130, 246, {alpha})"
+return f"rgba(0, 200, 255, {alpha})"
 r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 return f"rgba({r}, {g}, {b}, {alpha})"
-def obtener_tema_corporativo(symbol: str) -> dict:
-"""Devuelve el color oficial de la marca si está registrado o el tema neutro institucional (#3B82F6)."""
-sym = symbol.strip().upper()
-if sym in PALETAS_MARCA:
-tema = dict(PALETAS_MARCA[sym])
+def hsl_a_hex(h: float, s: float, l: float) -> str:
+c = (1.0 - abs(2.0 * l - 1.0)) * s
+x = c * (1.0 - abs(((h / 60.0) % 2.0) - 1.0))
+m = l - c / 2.0
+if 0 <= h < 60:
+r1, g1, b1 = c, x, 0
+elif 60 <= h < 120:
+r1, g1, b1 = x, c, 0
+elif 120 <= h < 180:
+r1, g1, b1 = 0, c, x
+elif 180 <= h < 240:
+r1, g1, b1 = 0, x, c
+elif 240 <= h < 300:
+r1, g1, b1 = x, 0, c
 else:
-tema = dict(TEMA_NEUTRO_INSTITUCIONAL)
+r1, g1, b1 = c, 0, x
+r, g, b = int((r1 + m) * 255), int((g1 + m) * 255), int((b1 + m) * 255)
+return f"#{r:02X}{g:02X}{b:02X}"
+def obtener_tema_corporativo(symbol: str) -> dict:
+"""Devuelve el color corporativo oficial del ticker o genera una firma cromática única."""
+sym = symbol.strip().upper()
+if sym in PALETAS_CORPORATIVAS:
+tema = dict(PALETAS_CORPORATIVAS[sym])
+else:
+digest = int(hashlib.md5(sym.encode("utf-8")).hexdigest()[:6], 16)
+hue = digest % 360
+primario = hsl_a_hex(hue, 0.78, 0.56)
+secundario = hsl_a_hex((hue + 32) % 360, 0.82, 0.65)
+tema = {
+"nombre": f"Firma Corporativa {sym}",
+"primario": primario,
+"secundario": secundario,
+"texto_contraste": "#060B12",
+}
 tema["rgba_suave"] = hex_a_rgba(tema["primario"], 0.14)
 tema["rgba_borde"] = hex_a_rgba(tema["primario"], 0.55)
 tema["rgba_glow"] = hex_a_rgba(tema["primario"], 0.28)
 return tema
 def obtener_cotizacion_tiempo_real(symbol: str, cierre_ayer: float, soporte_clave: float, resistencia_clave: float) -> dict:
-"""Lee el precio más reciente en tiempo real (velas 1m + fast_info + info)."""
+"""
+Lee el precio más reciente en tiempo real (velas 1m + fast_info + info) para mostrar:
+- Precio en vivo sin retraso durante sesión regular
+- Rango intradía (Mínimo - Máximo del día)
+- Estado de sesión (Pre-Mercado, Mercado en Vivo, Post-Mercado)
+- Alertas tempranas de ruptura o gap
+"""
 try:
 activo = yf.Ticker(symbol)
 precio_vivo = None
@@ -163,14 +193,14 @@ elif soporte_clave > 0 and cierre_prev_real >= soporte_clave > precio_vivo:
 nivel_alerta = "BAJISTA"
 alerta_sesion = (
 f"🚨 ALERTA EN VIVO ({symbol}): Cotizando a ${precio_vivo:.2f} ({var_pct:+.2f}%), "
-f"PERDIENDO A LA BAJA el soporte clave de {soporte_clave:.2f}. ¡Atento a señal PUT!"
-)
-elif abs(var_pct) >= 2.0:
-nivel_alerta = "ALCISTA" if var_pct > 0 else "BAJISTA"
-direccion = "IMPULSO ALCISTA" if var_pct > 0 else "CAÍDA FUERTE"
-alerta_sesion = (
-f"⚡ MOVIMIENTO FUERTE EN VIVO ({symbol}): {direccion} de {var_pct:+.2f}% ({var_usd:+.2f}) "
-f"hasta {precio_vivo:.2f} (Ayer:{cierre_prev_real:.2f})."
+f"PERDIENDO A LA BAJA el soporte clave de ￼
+￼
+￼
+￼
+￼
+￼
+￼{var_usd:+.2f}) "
+f"hasta ￼{cierre_prev_real:.2f})."
 )
 return {
 "disponible": True,
@@ -249,9 +279,9 @@ merged: pd.DataFrame,
 precio_actual: float,
 T: float,
 iv_atm_centro: float,
-color_corp: str = "#3B82F6",
+color_corp: str = "#00c8ff",
 ) -> str:
-"""Construye la tabla dual visual estilo Interactive Brokers (CALLS | EJERCICIO | PUTS)."""
+"""Construye la tabla dual visual estilo Interactive Brokers (CALLS | EJERCICIO | PUTS) con acento corporativo."""
 filas_html = ""
 marcador_insertado = False
 for idx, r in merged.iterrows():
@@ -510,7 +540,7 @@ return {
 "sesgo_oi": sesgo_oi,
 }
 ==============================================================================
-1. CONFIGURACIÓN DE PÁGINA & DETECCIÓN TEMPRANA DEL TICKER
+1. CONFIGURACIÓN DE PÁGINA & DETECCIÓN TEMPRANA DEL TICKER PARA COLOR CORPORATIVO
 ==============================================================================
 st.set_page_config(page_title="OPTIONBOT PRO • Centro Cuantitativo", page_icon="⚡", layout="wide")
 if "inteligencia_ia" not in st.session_state:
@@ -547,12 +577,12 @@ return True
 except Exception as e:
 st.sidebar.error(f"Error GitHub: {e}")
 return False
---- BARRA LATERAL ---
+--- BARRA LATERAL (PRIMERO PARA CAPTURAR EL TICKER Y APLICAR SU COLOR CORPORATIVO) ---
 st.sidebar.header("⚙️ Control de Activo")
-ticker_raw = st.sidebar.text_input("Buscar Ticker (ej. NU, TSLA, AMZN, NFLX, AAPL, NVDA):", value="NU", key="input_ticker_principal")
+ticker_raw = st.sidebar.text_input("Buscar Ticker (ej. NU, DIS, TSLA, NVDA, AAPL, MELI):", value="NU", key="input_ticker_principal")
 ticker = ticker_raw.strip().upper() if ticker_raw.strip() else "NU"
 tema_corp = obtener_tema_corporativo(ticker)
---- INYECCIÓN DE CSS DINÁMICO CON EL COLOR DE MARCA O NEUTRO INSTITUCIONAL ---
+--- INYECCIÓN DE CSS DINÁMICO CON EL COLOR CORPORATIVO DEL TICKER ---
 st.markdown(f"""
 <style>
 :root {{
@@ -644,6 +674,7 @@ padding: 2px 3px;
 }}
 </style>
 """, unsafe_allow_html=True)
+Indicador visual en sidebar del color corporativo activo
 st.sidebar.markdown(
 f"""
 <div style="display:flex; align-items:center; gap:8px; background:{tema_corp['rgba_suave']};
@@ -750,7 +781,7 @@ except Exception:
 continue
 return default
 def _enriquecer_info_con_respaldo(activo: yf.Ticker, symbol: str, info_raw: dict, df_diario: pd.DataFrame) -> dict:
-"""Completa campos fundamentales faltantes por rate-limit usando fast_info, histórico y estados financieros."""
+"""Completa campos fundamentales faltantes por rate-limit usando fast_info, histórico y balance."""
 info = dict(info_raw) if isinstance(info_raw, dict) else {}
 try:
 fi = activo.fast_info
@@ -890,7 +921,7 @@ insiders_limpios = []
 return df_diario, df_velas, prob_call, info, noticias_limpias, insiders_limpios
 @st.cache_data(ttl=120)
 def obtener_vencimientos_y_cadena_cache(symbol: str, vencimiento: str | None = None):
-"""Obtiene vencimientos y cadenas de opciones con reintento automático y sesión HTTP dedicada."""
+"""Obtiene vencimientos y cadenas de opciones con reintento automático ante rate-limit de Yahoo Finance."""
 for intento in range(3):
 try:
 activo = yf.Ticker(symbol)
@@ -1207,10 +1238,10 @@ roe = info.get("returnOnEquity")
 roe_str = f"{float(roe)*100:.1f}%" if isinstance(roe, (int, float)) else "N/D"
 fwd_pe = f"{float(info.get('forwardPE')):.1f}x" if isinstance(info.get("forwardPE"), (int, float)) else "N/D"
 trail_pe = f"{float(info.get('trailingPE')):.1f}x" if isinstance(info.get("trailingPE"), (int, float)) else "N/D"
-eps_trail = f"{float(info.get('trailingEps')):.2f}" if isinstance(info.get("trailingEps"), (int, float)) else "N/D"
-eps_fwd = f"{float(info.get('forwardEps')):.2f}" if isinstance(info.get("forwardEps"), (int, float)) else "N/D"
-target_mean = f"{float(info.get('targetMeanPrice')):.2f}" if isinstance(info.get("targetMeanPrice"), (int, float)) else "N/D"
-target_high = f"{float(info.get('targetHighPrice')):.2f}" if isinstance(info.get("targetHighPrice"), (int, float)) else "N/D"
+eps_trail = f"￼
+￼{float(info.get('forwardEps')):.2f}" if isinstance(info.get("forwardEps"), (int, float)) else "N/D"
+target_mean = f"￼
+￼{float(info.get('targetHighPrice')):.2f}" if isinstance(info.get("targetHighPrice"), (int, float)) else "N/D"
 target_low = f"${float(info.get('targetLowPrice')):.2f}" if isinstance(info.get("targetLowPrice"), (int, float)) else "N/D"
 rec_key = html.escape(str(info.get("recommendationKey") or "HOLD").upper().replace("_", " "))
 high_52 = float(info.get("fiftyTwoWeekHigh")) if isinstance(info.get("fiftyTwoWeekHigh"), (int, float)) else precio_act
@@ -1265,19 +1296,19 @@ reemplazos = {
 "INDUSTRIA": industria,
 "RESUMEN": resumen,
 "FECHA_HOY": datetime.now().strftime("%d/%m/%Y"),
-"PRECIO_ACT": f"{precio_act:.2f}",
-"__REC_KEY__": rec_key,
-"__MCAP__": mcap,
-"__FWD_PE__": fwd_pe,
-"__TRAIL_PE__": trail_pe,
-"__REV_GROWTH_STR__": rev_growth_str,
-"__REV_GROWTH_CLS__": rev_growth_cls,
-"__TOTAL_REV__": total_rev,
-"__NET_INCOME__": net_income,
-"__ROE_STR__": roe_str,
-"__DIST_ATH__": f"{dist_ath:.1f}%",
-"__DIST_CLS__": dist_cls,
-"__HIGH_52__": f"{high_52:.2f}",
+"PRECIO_ACT": f"￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼{high_52:.2f}",
 "LOW_52": f"${low_52:.2f}",
 "PROFIT_MARGIN": profit_margin,
 "OP_MARGIN": op_margin,
@@ -1305,7 +1336,7 @@ with contenedor_ticker.container():
 with st.spinner(f"Conectando cotización en vivo, estructura SMC y fundamentales de {ticker} ({intervalo})..."):
 df_diario, df_velas, prob_call, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
 if df_diario is None or df_velas is None or df_velas.empty:
-st.error(f"❌ No se encontraron datos para el ticker '{ticker}'. Verifique que el símbolo exista (ej. AAPL, NU, TSLA, SPY).")
+st.error(f"❌ No se encontraron datos para el ticker '{ticker}'. Verifique que el símbolo exista (ej. AAPL, NU, DIS, SPY).")
 st.stop()
 nombre_empresa_banner = html.escape(str(info_empresa.get("longName") or info_empresa.get("shortName") or ticker))
 sector_banner = html.escape(str(info_empresa.get("sector") or "Activo Cotizado"))
@@ -1315,7 +1346,7 @@ f"""
 <span class="corp-dot"></span>
 <span class="corp-pill">{ticker}</span>
 <span style="font-weight:700; color:#f0f6fc; font-size:14px;">{nombre_empresa_banner}</span>
-<span style="color:#8ab8d8; font-size:12px;">• {sector_banner} • Tema: <b>{tema_corp['nombre']}</b></span>
+<span style="color:#8ab8d8; font-size:12px;">• {sector_banner} • Paleta Corporativa: <b>{tema_corp['nombre']}</b></span>
 </div>
 """,
 unsafe_allow_html=True,
@@ -1340,13 +1371,13 @@ rsi_actual = float(df_velas['RSI'].dropna().iloc[-1]) if not df_velas['RSI'].dro
 m1, m2, m3, m4, m5, m6, m7, m8 = st.columns(8)
 m1.metric(
 "COTIZACIÓN EN VIVO",
-f"{precio_actual:.2f}",
-f"{cambio_hoy:+.2f} ({cambio_hoy_pct:+.2f}%) vs ayer",
-)
-if vivo.get("disponible"):
-m2.metric(
-"RANGO DEL DÍA",
-f"{vivo['min_dia']:.2f} - ${vivo['max_dia']:.2f}",
+f"￼
+￼
+￼
+￼
+￼
+￼
+￼{vivo['min_dia']:.2f} - ${vivo['max_dia']:.2f}",
 f"{vivo['estado_sesion']} ({vivo['hora_lectura']})",
 )
 else:
@@ -1479,16 +1510,16 @@ with c_p2:
 paso_strike = 0.5 if precio_actual < 50 else 1.0 if precio_actual < 200 else 5.0
 strike_default = contrato_cargado["strike"] if contrato_cargado else round((precio_actual * (1.03 if es_call else 0.97)) / paso_strike) * paso_strike
 strike_sim = st.number_input(
-"Strike ():",
-min_value=max(0.5, round(precio_actual * 0.4, 1)),
-max_value=round(precio_actual * 1.8, 1),
-value=float(strike_default),
-step=paso_strike,
-key=f"strike_sim_{ticker}",
-)
-with c_p3:
-prima_default = contrato_cargado["prima"] if contrato_cargado else round(max(0.10, precio_actual * 0.045), 2)
-prima_sim = st.number_input("Prima (/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05, key=f"prima_sim_{ticker}")
+"Strike (￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼/acción):", min_value=0.05, max_value=150.0, value=float(prima_default), step=0.05, key=f"prima_sim_{ticker}")
 with c_p4:
 dias_default = contrato_cargado["dias"] if contrato_cargado else 21
 dias_sim = st.slider("Días al vencimiento:", min_value=1, max_value=120, value=int(min(120, max(1, dias_default))), key=f"dias_sim_{ticker}")
@@ -1509,14 +1540,14 @@ costo_contrato_usd=costo_contrato_usd,
 stop_loss_prima_pct=50.0,
 )
 k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Punto Equilibrio (Breakeven)", f"{breakeven:.2f}", f"{dist_be_pct:+.1f}% vs actual")
-k2.metric("Costo 1 Contrato", f"{costo_contrato_usd:,.2f}", f"Presup: {presupuesto_max}")
-k3.metric("Movimiento Esperado (±1σ)", f"±{sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
+k1.metric("Punto Equilibrio (Breakeven)", f"￼
+￼{costo_contrato_usd:,.2f}", f"Presup: ￼
+￼{sigma_dolares:.2f}", f"${max(0.1, media_ia - sigma_dolares):.2f} – ${media_ia + sigma_dolares:.2f}")
 k4.metric("Prob. de Ganancia (PoP IA)", f"{pop_ia:.1f}%", f"Vol: {vol_base*100:.1f}%")
 k5.metric(
 "Tamaño Sugerido (Riesgo)",
 f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
-f"Inv: {pos_riesgo['inversion_total']:,.0f} (SL 50%: -{pos_riesgo['riesgo_real_usd']:,.0f})",
+f"Inv: ￼{pos_riesgo['riesgo_real_usd']:,.0f})",
 )
 min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
 max_p = precio_actual + sigma_dolares * 2.8
@@ -1537,15 +1568,15 @@ secondary_y=True
 )
 fig_payoff.add_trace(
 go.Scatter(
-x=precios_x, y=pnl_neg, name="Zona Pérdida ()",
-mode="lines", fill="tozeroy", fillcolor="rgba(255, 61, 107, 0.22)",
-line=dict(color="#ff3d6b", width=3)
-),
-secondary_y=False
-)
-fig_payoff.add_trace(
-go.Scatter(
-x=precios_x, y=pnl_pos, name="Zona Ganancia ()",
+x=precios_x, y=pnl_neg, name="Zona Pérdida (￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼)",
 mode="lines", fill="tozeroy", fillcolor="rgba(0, 232, 154, 0.25)",
 line=dict(color="#00e89a", width=3)
 ),
@@ -1570,10 +1601,10 @@ fig_payoff.add_hline(y=0, line_color="#3a5570", line_width=1.2, secondary_y=Fals
 fig_payoff.update_layout(
 template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
 height=470, margin=dict(l=15, r=15, t=35, b=15),
-xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="", gridcolor="#162236"),
-legend=dict(orientation="h", y=-0.16)
-)
-fig_payoff.update_yaxes(title_text="Ganancia / Pérdida Neta (USD)", tickprefix="", gridcolor="#162236", secondary_y=False)
+xaxis=dict(title="Precio de la Acción al Vencimiento (USD)", tickprefix="￼
+￼
+￼
+￼", gridcolor="#162236", secondary_y=False)
 fig_payoff.update_yaxes(showgrid=False, showticklabels=False, range=[0, float(np.max(densidad_campana)) * 1.2], secondary_y=True)
 st.plotly_chart(fig_payoff, use_container_width=True, key=f"chart_payoff_{ticker}")
 # --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + CADENA DUAL VISUAL ESTILO IBKR ---
@@ -1661,9 +1692,9 @@ st.session_state["contrato_simulador"][ticker] = {
 "dias": dias_venc,
 "iv": max(0.15, sel_datos["iv"] / 100.0),
 }
-st.success(f"✅ Cargado {dir_sugerida} {sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
-else:
-st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **{presupuesto_max} para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
+st.success(f"✅ Cargado {dir_sugerida} ￼
+￼
+￼{presupuesto_max} para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
 st.divider()
 st.subheader(f"📋 Cadena de Opciones Dual CALLS / PUTS ({ticker} • {venc_elegido} • {dias_venc} Días)")
 ibkr_m = calcular_metricas_ibkr_cadena(calls, puts, df_diario, precio_actual, info_iv["iv_rank"])
@@ -1729,8 +1760,8 @@ if res_oi:
 st.divider()
 st.subheader(f"🏛️ Mapa Institucional de Open Interest & Max Pain ({ticker} • {venc_elegido})")
 oi1, oi2, oi3, oi4 = st.columns(4)
-oi1.metric("MAX PAIN (IMÁN VENC.)", f"{res_oi['max_pain']:.2f}", f"{res_oi['dist_mp_pct']:+.2f}% vs actual")
-oi2.metric("MURO CALL (TECHO OI)", f"{res_oi['muro_call_strike']:.2f}", f"{res_oi['muro_call_oi']:,} contratos")
+oi1.metric("MAX PAIN (IMÁN VENC.)", f"￼
+￼{res_oi['muro_call_strike']:.2f}", f"{res_oi['muro_call_oi']:,} contratos")
 oi3.metric("MURO PUT (PISO OI)", f"${res_oi['muro_put_strike']:.2f}", f"{res_oi['muro_put_oi']:,} contratos")
 oi4.metric("RATIO PUT / CALL OI", f"{res_oi['pc_ratio']:.2f}", res_oi["sesgo_oi"].split(" ")[0])
 fig_oi = go.Figure()
@@ -1744,18 +1775,18 @@ name="PUT Open Interest (Soporte / Cobertura)", marker_color="#ff3d6b", opacity=
 ))
 fig_oi.add_vline(
 x=precio_actual, line_dash="dash", line_color="#ffffff",
-annotation_text=f"Actual {precio_actual:.2f}", annotation_position="top"
-)
-fig_oi.add_vline(
-x=res_oi["max_pain"], line_dash="dot", line_color=tema_corp["primario"],
-annotation_text=f"Max Pain ${res_oi['max_pain']:.2f}",
-annotation_position="top right", annotation_font=dict(color=tema_corp["primario"])
-)
-fig_oi.update_layout(
-barmode="group", template="plotly_dark",
-paper_bgcolor="#060b12", plot_bgcolor="#0b1220", height=320,
-margin=dict(l=15, r=15, t=35, b=15),
-xaxis=dict(title="Strike ($)", tickprefix="", gridcolor="#162236"),
+annotation_text=f"Actual ￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼
+￼", gridcolor="#162236"),
 yaxis=dict(title="Contratos Abiertos (Open Interest)", gridcolor="#162236"),
 legend=dict(orientation="h", y=-0.22),
 )
