@@ -1,160 +1,206 @@
-import os
-import json
 import streamlit as st
-import plotly.graph_objects as go
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
 from agente_arqueologo import AgenteArqueologo
 from agente_vigia import AgenteVigíaComparador
 
 
-def _to_float(val, default: float = 0.0) -> float:
-    """Convierte de forma segura cualquier cadena, porcentaje o número a float."""
-    if val is None:
-        return default
-    if isinstance(val, (int, float, np.number)):
-        return float(val) if not np.isnan(val) else default
-    txt = str(val).replace("%", "").replace("$", "").replace(",", "").strip()
-    try:
-        return float(txt)
-    except Exception:
-        return default
-
-
-def renderizar_pestana_agentes_ia(ticker_default: str = "NU"):
+@st.cache_data(ttl=86400, show_spinner=False)
+def obtener_memoria_historica_cacheada(ticker: str, anos: int = 12) -> list[dict]:
     """
-    Renderiza el ecosistema de Agentes IA (Arqueólogo Histórico + Vigía Comparador)
-    y guarda la inteligencia generada en st.session_state['inteligencia_ia'] para
-    sincronizarla con el Simulador Payoff y el Selector de Opciones.
+    Guarda en caché por 24 horas la excavación histórica del ticker para que las
+    consultas posteriores sean instantáneas y ahorren cuota de API.
     """
-    st.subheader(f"🧠 Centro de Inteligencia Histórica & Macro ({ticker_default})")
-    st.caption(
-        "Combina 12 años de choques de volatilidad (Agente Arqueólogo) con noticias y macroeconomía actual "
-        "(Agente Vigía) para calcular probabilidades empíricas a 5, 15 y 30 días."
+    arqueologo = AgenteArqueologo()
+    df_choques, datos_completos = arqueologo.escanear_choques_historicos(ticker=ticker, anos=anos, top_n=8)
+    return arqueologo.enriquecer_eventos_con_ia(
+        ticker=ticker,
+        df_choques=df_choques,
+        datos_completos=datos_completos
     )
 
-    col_cfg1, col_cfg2, col_cfg3 = st.columns([1.2, 1.2, 1.6])
-    with col_cfg1:
-        anos_escaneo = st.selectbox("Profundidad Histórica:", [12, 10, 8, 5], index=0, key=f"anos_ia_{ticker_default}")
-    with col_cfg2:
-        top_analogos = st.selectbox("Análogos a Comparar:", [8, 6, 5], index=0, key=f"top_ia_{ticker_default}")
-    with col_cfg3:
-        st.write("")
-        ejecutar = st.button(
-            f"🚀 Ejecutar Análisis de Agentes IA para {ticker_default}",
-            use_container_width=True,
-            key=f"btn_ejecutar_ia_{ticker_default}",
+
+def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, analogos: list[dict]) -> go.Figure:
+    """
+    Proyecta las curvas reales de los 30 días posteriores a cada evento histórico
+    normalizadas al precio actual de la acción, más la ruta promedio ponderada.
+    """
+    fig = go.Figure()
+    colores = ["#00c8ff", "#ffd23f", "#ff8c42", "#b388ff"]
+    matriz_curvas = []
+
+    for idx, an in enumerate(analogos):
+        curva_pct = an.get("curva_30d_%", [])
+        if len(curva_pct) < 5:
+            continue
+        precios_proy = [round(precio_actual * (1 + pct / 100.0), 2) for pct in curva_pct]
+        dias_x = list(range(len(precios_proy)))
+        matriz_curvas.append(precios_proy[:31])
+
+        fig.add_trace(go.Scatter(
+            x=dias_x,
+            y=precios_proy,
+            mode="lines",
+            line=dict(color=colores[idx % len(colores)], width=1.6, dash="dot"),
+            name=f"{an['fecha']} ({an['similitud_%']}% sim.)"
+        ))
+
+    # Calcular la ruta consenso (promedio de los análogos)
+    if matriz_curvas:
+        min_len = min(len(c) for c in matriz_curvas)
+        recortadas = np.array([c[:min_len] for c in matriz_curvas])
+        ruta_consenso = np.mean(recortadas, axis=0)
+        fig.add_trace(go.Scatter(
+            x=list(range(min_len)),
+            y=ruta_consenso,
+            mode="lines+markers",
+            line=dict(color="#00e89a", width=3.5),
+            marker=dict(size=4),
+            name=f"Ruta Consenso IA (${ruta_consenso[-1]:.2f} a 30D)"
+        ))
+
+    fig.add_hline(
+        y=precio_actual,
+        line_dash="dash",
+        line_color="rgba(255,255,255,0.4)",
+        annotation_text=f"Precio Actual: ${precio_actual:.2f}"
+    )
+
+    fig.update_layout(
+        title=f"Proyección de Trayectorias Análogas (30 Días Hábiles) • {ticker}",
+        template="plotly_dark",
+        paper_bgcolor="#060b12",
+        plot_bgcolor="#0b1220",
+        xaxis_title="Días hábiles posteriores al evento",
+        yaxis_title="Precio Proyectado (USD)",
+        height=440,
+        margin=dict(l=10, r=10, t=40, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+    )
+    return fig
+
+
+def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
+    """
+    Renderiza el panel completo del Sistema Multi-Agente dentro de Streamlit y sincroniza
+    sus conclusiones con st.session_state para Monte Carlo y Selección de Opciones.
+    """
+    st.markdown("## 🧠 Centro de Inteligencia Multi-Agente: Análogos Históricos")
+    st.caption(
+        "Escanea choques extremos del pasado, los cruza con las noticias y el régimen macro actual "
+        "mediante similitud vectorial y proyecta trayectorias y probabilidades empíricas."
+    )
+
+    col_inp1, col_inp2, col_btn = st.columns([2, 1, 1.5])
+    with col_inp1:
+        ticker = st.text_input(
+            "Ticker a investigar:",
+            value=ticker_default,
+            key="ia_ticker_input"
+        ).strip().upper()
+    with col_inp2:
+        anos_historia = st.selectbox(
+            "Ventana histórica:",
+            options=[5, 10, 12, 15],
+            index=2,
+            format_func=lambda x: f"{x} años",
+            key="ia_anos_select"
         )
+    with col_btn:
+        st.markdown("<br>", unsafe_allow_html=True)
+        ejecutar = st.button("🚀 Ejecutar Agentes IA", use_container_width=True, type="primary")
 
     if "inteligencia_ia" not in st.session_state:
         st.session_state["inteligencia_ia"] = {}
 
     if ejecutar:
-        with st.spinner(f"Agente Arqueólogo y Agente Vigía analizando {anos_escaneo} años de historia para {ticker_default}..."):
-            try:
-                arqueologo = AgenteArqueologo()
+        if not ticker:
+            st.warning("Por favor ingrese un símbolo válido (ej. NVDA, NU, DIS).")
+            return
+        try:
+            with st.status(f"🕵️‍♂️ Agente Arqueólogo excavando {anos_historia} años de historia en {ticker}...", expanded=True) as status:
+                st.write("Descargando series históricas, S&P 500, VIX y Bonos del Tesoro a 10 años...")
+                base_historica = obtener_memoria_historica_cacheada(ticker, anos_historia)
+                st.write(f"Se aislaron y vectorizaron **{len(base_historica)} choques estadísticos extremos**.")
+
+                st.write("📡 Agente Vigía capturando titulares en vivo y filtrando catalizadores con Groq...")
                 vigia = AgenteVigíaComparador()
+                resultado = vigia.analizar_y_comparar(ticker, base_historica)
+                st.session_state["inteligencia_ia"][ticker] = resultado
+                status.update(label="✅ Análisis Multi-Agente completado y sincronizado con Monte Carlo", state="complete", expanded=False)
+        except Exception as e:
+            st.error(f"Ocurrió un inconveniente durante la ejecución de los agentes: {e}")
+            st.caption("Verifique que GEMINI_API_KEY y GROQ_API_KEY estén correctamente guardadas en Streamlit Secrets.")
+            return
 
-                df_choques, datos_completos = arqueologo.escanear_choques_historicos(
-                    ticker=ticker_default, anos=anos_escaneo, top_n=top_analogos
-                )
-                base_historica = arqueologo.enriquecer_eventos_con_ia(
-                    ticker=ticker_default, df_choques=df_choques, datos_completos=datos_completos
-                )
-                resultado = vigia.analizar_y_comparar(ticker_default, base_historica)
-                st.session_state["inteligencia_ia"][ticker_default] = resultado
-            except Exception as e:
-                st.error(f"Error ejecutando los Agentes IA para {ticker_default}: {e}")
-                return
-
-    res = st.session_state["inteligencia_ia"].get(ticker_default)
-    if not res:
+    resultado = st.session_state["inteligencia_ia"].get(ticker)
+    if not resultado:
         st.info(
-            f"Haz clic en **🚀 Ejecutar Análisis de Agentes IA para {ticker_default}** para buscar "
-            f"los episodios históricos más parecidos al momento actual y calcular el sesgo estadístico."
+            "Presione **Ejecutar Agentes IA** para que el *Agente Arqueólogo* excave el historial "
+            "de la acción, trace las curvas de análogos y sincronice el motor de Monte Carlo."
         )
         return
 
-    macro = res.get("macro", {})
-    diag = res.get("diagnostico_noticias", {})
-    probs = res.get("metricas_probabilidad", {})
-    analogos = res.get("top_analogos", [])
+    macro = resultado["macro"]
+    diag = resultado["diagnostico_noticias"]
+    probs = resultado["metricas_probabilidad"]
+    analogos = resultado["top_analogos"]
 
-    # KPIs Principales
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(
-        "Sentimiento Noticias",
-        str(diag.get("sentimiento_general", "NEUTRAL")),
-        f"Impacto: {_to_float(diag.get('puntaje_impacto'), 5.0):.1f}/10",
-    )
-    k2.metric(
-        "Prob. Subida 5 Días",
-        f"{_to_float(probs.get('prob_subida_5d'), 50.0):.1f}%",
-        f"Ret. Esp: {_to_float(probs.get('retorno_esp_5d'), 0.0):+.2f}%",
-    )
-    k3.metric(
-        "Prob. Subida 15 Días",
-        f"{_to_float(probs.get('prob_subida_15d'), 50.0):.1f}%",
-        f"Ret. Esp: {_to_float(probs.get('retorno_esp_15d'), 0.0):+.2f}%",
-    )
-    k4.metric(
-        "Prob. Subida 30 Días",
-        f"{_to_float(probs.get('prob_subida_30d'), 50.0):.1f}%",
-        f"Ret. Esp: {_to_float(probs.get('retorno_esp_30d'), 0.0):+.2f}%",
-    )
+    st.divider()
 
-    if diag.get("resumen_ejecutivo"):
-        st.info(f"📰 **Diagnóstico Catalizador Actual ({ticker_default}):** {diag['resumen_ejecutivo']}")
+    # BLOQUE 1: Contexto en Vivo (Agente Vigía)
+    st.subheader(f"📡 Pulso Actual del Mercado: {ticker}")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Precio Actual", f"${macro['precio_actual']}", f"{macro['variacion_1d_%']}%")
+    m2.metric("Sentimiento Noticias", diag.get("sentimiento_general", "N/A"), f"Impacto: {diag.get('puntaje_impacto', 0)}/10")
+    m3.metric("VIX (Miedo)", f"{macro['vix_actual']}", f"SPY: {macro['spy_var_1d_%']}%")
+    m4.metric("Bono 10Y (^TNX)", f"{macro['bono_10y_%']}%")
 
-    if res.get("veredicto_vigia"):
-        st.success(f"⚖️ **Veredicto Agente Vigía:** {res['veredicto_vigia']}")
+    st.info(f"**Resumen del Agente Vigía:** {diag.get('resumen_ejecutivo', '')}")
 
-    # Tabla y Gráfico de Análogos Históricos (Conversión segura a float evitando TypeError)
-    if analogos:
-        st.subheader(f"🕰️ Top {len(analogos)} Episodios Históricos Más Parecidos ({ticker_default})")
-        filas_tabla = []
-        fechas_graf = []
-        ret_5d_graf = []
-        ret_15d_graf = []
-        ret_30d_graf = []
+    with st.expander("📰 Ver titulares analizados y catalizadores detectados hoy"):
+        c_cat, c_rie = st.columns(2)
+        with c_cat:
+            st.markdown("**Catalizadores Clave:**")
+            for c in diag.get("catalizadores_clave", []):
+                st.markdown(f"- {c}")
+        with c_rie:
+            st.markdown("**Factores de Riesgo Macro:**")
+            for r in diag.get("factores_riesgo_macro", []):
+                st.markdown(f"- {r}")
+        st.markdown("**Titulares recientes procesados:**")
+        for t in resultado["titulares"]:
+            st.caption(f"• {t}")
 
-        for idx, a in enumerate(analogos, start=1):
-            fecha_str = str(a.get("fecha", f"Evento #{idx}"))
-            sim_val = _to_float(a.get("similitud_%"), 0.0)
-            r5 = _to_float(a.get("retorno_5d_%") if "retorno_5d_%" in a else a.get("ret_5d"), 0.0)
-            r15 = _to_float(a.get("retorno_15d_%") if "retorno_15d_%" in a else a.get("ret_15d"), 0.0)
-            r30 = _to_float(a.get("retorno_30d_%") if "retorno_30d_%" in a else a.get("ret_30d"), 0.0)
-            catalizador = str(a.get("catalizador") or a.get("contexto") or "Choque de volatilidad histórico")
+    st.divider()
 
-            filas_tabla.append({
-                "Rank": f"#{idx}",
-                "Fecha": fecha_str,
-                "Similitud": f"{sim_val:.1f}%",
-                "Retorno +5D": f"{r5:+.2f}%",
-                "Retorno +15D": f"{r15:+.2f}%",
-                "Retorno +30D": f"{r30:+.2f}%",
-                "Contexto / Catalizador": catalizador,
-            })
-            fechas_graf.append(fecha_str)
-            ret_5d_graf.append(r5)
-            ret_15d_graf.append(r15)
-            ret_30d_graf.append(r30)
+    # BLOQUE 2: Probabilidades Empíricas
+    st.subheader("📊 Proyección Probabilística (Basada en los 4 Análogos Más Cercanos)")
+    p1, p2, p3, p4 = st.columns(4)
+    p1.metric("Prob. Subida (5 Días)", f"{probs['prob_subida_5d']}%")
+    p2.metric("Prob. Subida (15 Días)", f"{probs['prob_subida_15d']}%", f"Retorno prom: {probs['retorno_esp_15d']}%")
+    p3.metric("Prob. Subida (30 Días)", f"{probs['prob_subida_30d']}%", f"Retorno prom: {probs['retorno_esp_30d']}%")
+    p4.metric("Similitud Máxima", f"{analogos[0]['similitud_%']}%", f"Ref: {analogos[0]['fecha']}")
 
-        st.dataframe(pd.DataFrame(filas_tabla), use_container_width=True, hide_index=True)
+    # BLOQUE 3: Gráfico de Trayectorias Análogas Superpuestas
+    fig_trayectorias = dibujar_grafico_trayectorias_analogas(ticker, macro["precio_actual"], analogos)
+    st.plotly_chart(fig_trayectorias, use_container_width=True)
 
-        fig_ana = go.Figure()
-        fig_ana.add_trace(go.Bar(x=fechas_graf, y=ret_5d_graf, name="Retorno +5 Días (%)", marker_color="#38BDF8"))
-        fig_ana.add_trace(go.Bar(x=fechas_graf, y=ret_15d_graf, name="Retorno +15 Días (%)", marker_color="#A855F7"))
-        fig_ana.add_trace(go.Bar(x=fechas_graf, y=ret_30d_graf, name="Retorno +30 Días (%)", marker_color="#00E89A"))
-        fig_ana.add_hline(y=0, line_color="#64748B", line_width=1)
-        fig_ana.update_layout(
-            barmode="group",
-            template="plotly_dark",
-            paper_bgcolor="#060b12",
-            plot_bgcolor="#0b1220",
-            height=340,
-            margin=dict(l=15, r=15, t=30, b=15),
-            yaxis=dict(title="Retorno Posterior (%)", ticksuffix="%", gridcolor="#162236"),
-            legend=dict(orientation="h", y=-0.2),
-        )
-        st.plotly_chart(fig_ana, use_container_width=True, key=f"chart_analogos_{ticker_default}")
+    # BLOQUE 4: Veredicto del Agente Estratega
+    st.subheader("🎯 Tesis del Agente Estratega (Cruce Histórico vs. Actualidad)")
+    st.markdown(resultado["tesis_final"])
+
+    st.divider()
+
+    # BLOQUE 5: Tabla Comparativa de Eventos Históricos Similares
+    st.subheader("🏛️ Evidencia Histórica: Eventos Similares Detectados por el Agente Arqueólogo")
+    df_tabla = pd.DataFrame(analogos)[[
+        "fecha", "similitud_%", "categoria", "retorno_dia_%",
+        "post_5d_%", "post_15d_%", "post_30d_%", "vix", "catalizador"
+    ]]
+    df_tabla.columns = [
+        "Fecha", "Similitud %", "Categoría", "Choque Día %",
+        "Post 5D %", "Post 15D %", "Post 30D %", "VIX", "Catalizador Histórico"
+    ]
+    st.dataframe(df_tabla, use_container_width=True, hide_index=True)
