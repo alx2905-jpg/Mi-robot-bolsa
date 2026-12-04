@@ -143,12 +143,21 @@ def renderizar_pestana_backtest(ticker_default: str = "NU"):
     costo = c3.number_input("Costo por operación (pb):", 0.0, 100.0, 5.0, 1.0, key="bt_costo")
     con_modelo = c4.toggle("Incluir modelo de probabilidad (más lento)", value=False, key="bt_modelo")
 
-    if not st.button("▶️ Ejecutar backtest", type="primary", use_container_width=True, key="bt_run"):
+    # El botón solo vale True en el clic; si no se guarda el estado, cualquier otro control
+    # (ventana, señales, horizonte) vuelve a ejecutar el script y borra los resultados.
+    if st.button("▶️ Ejecutar backtest", type="primary", use_container_width=True, key="bt_run"):
+        if not ticker:
+            st.warning("Escribe un ticker.")
+            return
+        st.session_state["bt_params"] = (ticker, anos, costo, con_modelo)
+
+    params = st.session_state.get("bt_params")
+    if not params:
         st.info("Pulsa **Ejecutar backtest**. Tarda unos segundos (más con el modelo).")
         return
-    if not ticker:
-        st.warning("Escribe un ticker.")
-        return
+    ticker, anos, costo, con_modelo = params   # se usan los parámetros con los que se ejecutó
+    st.caption(f"Resultados de: {ticker} · {anos} años · costo {costo:g} pb"
+               + (" · con modelo" if con_modelo else "") + "  (pulsa Ejecutar para actualizar)")
 
     with st.spinner(f"Calculando {ticker}…"):
         try:
