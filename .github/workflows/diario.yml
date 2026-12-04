@@ -1,34 +1,48 @@
-name: Radar Autonomo Agentes IA (24/7)
+name: Radar Autonomo Agentes IA
 
+# Los cron de GitHub van en UTC y no cambian con el horario de verano de EE. UU.
+# Se programan por pares (EDT/EST) y el script solo es útil en horario de mercado;
+# una ejecución extra fuera de hora no rompe nada, solo envía un reporte adicional.
 on:
   schedule:
-    - cron: '45 13 * * 1-5'
-    - cron: '45 14 * * 1-5'
+    - cron: '45 13 * * 1-5'   # ~9:45 ET (EST) / 8:45 ET (EDT)
+    - cron: '45 14 * * 1-5'   # ~9:45 ET (EDT) / 10:45 ET (EST)
     - cron: '0 18 * * 1-5'
     - cron: '45 20 * * 1-5'
   workflow_dispatch:
     inputs:
       tickers_manual:
-        description: 'Opcional: Tickers separados por coma'
+        description: 'Opcional: tickers separados por coma'
         required: false
         default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar
+  cancel-in-progress: false
 
 jobs:
   vigilancia-ia:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Descargar codigo
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Configurar Python
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+          cache: pip
 
-      - name: Instalar dependencias
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
+      - run: pip install -r requirements.txt
+
+      - name: Caché del Arqueólogo (ahorra cuota de API)
+        uses: actions/cache@v4
+        with:
+          path: cache_arqueologo
+          key: arqueologo-${{ github.run_id }}
+          restore-keys: arqueologo-
 
       - name: Ejecutar Radar IA
         env:
@@ -37,5 +51,4 @@ jobs:
           WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
           WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
           MANUAL_TICKERS: ${{ github.event.inputs.tickers_manual }}
-        run: |
-          python -c "import glob; arch = [f for f in glob.glob('*vigia*') if 'agente' not in f][0]; print('Ejecutando:', repr(arch)); exec(open(arch, encoding='utf-8').read())"
+        run: python vigia_en_vivo.py
