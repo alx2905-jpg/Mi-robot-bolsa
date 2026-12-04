@@ -223,7 +223,7 @@ def formatear(df: pd.DataFrame) -> pd.DataFrame:
     f["acierto"] = (f["acierto"] * 100).round(1).astype(str) + "%"
     for col in ("ret_medio", "ret_mediano", "ret_base", "exceso"):
         f[col] = (f[col] * 100).round(2).astype(str) + "%"
-    f["t_vs_base"] = f["t_vs_base"].round(2)
+    f["t_vs_base"] = f["t_vs_base"].round(2).astype(object).where(f["t_vs_base"].notna(), "—")
     return f.rename(columns={"horizonte": "h(d)", "ret_medio": "ret medio", "ret_mediano": "ret mediano",
                              "ret_base": "base", "t_vs_base": "t vs base"})
 
