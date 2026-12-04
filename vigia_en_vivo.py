@@ -1,0 +1,146 @@
+"""Radar autónomo (GitHub Actions): estructura + análogos históricos + alerta WhatsApp.
+
+Ejecutar: python vigia_en_vivo.py
+Variables de entorno: GEMINI_API_KEY, GROQ_API_KEY, WHATSAPP_PHONE, WHATSAPP_APIKEY, MANUAL_TICKERS
+"""
+import json
+import os
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+import pandas as pd
+import yfinance as yf
+
+from agente_arqueologo import AgenteArqueologo
+from agente_estructura import AgenteEstructuraMercado
+from agente_vigia import AgenteVigíaComparador
+
+ANOS_HISTORIA = 12
+MAX_CARACTERES_WHATSAPP = 1500
+
+
+def cargar_watchlist_dinamica() -> list[str]:
+    manual = os.environ.get("MANUAL_TICKERS", "").strip()
+    if manual:
+        return [t.strip().upper() for t in manual.split(",") if t.strip()]
+    try:
+        with open("watchlist.json", "r", encoding="utf-8") as f:
+            return [t.strip().upper() for t in json.load(f).get("tickers", []) if t.strip()]
+    except Exception as e:
+        print(f"Error leyendo watchlist.json: {e}")
+        return []
+
+
+def enviar_whatsapp(mensaje: str) -> bool:
+    telefono = os.environ.get("WHATSAPP_PHONE", "").strip()
+    apikey = os.environ.get("WHATSAPP_APIKEY", "").strip()
+    if not telefono or not apikey:
+        print("Canal de WhatsApp sin configurar. Reporte generado:\n" + mensaje)
+        return False
+    try:
+        url = (
+            "https://api.callmebot.com/whatsapp.php?"
+            f"phone={urllib.parse.quote(telefono)}&text={urllib.parse.quote(mensaje[:MAX_CARACTERES_WHATSAPP])}"
+            f"&apikey={urllib.parse.quote(apikey)}"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            print(f"WhatsApp enviado: {resp.read().decode('utf-8', errors='ignore')[:100]}")
+            return True
+    except Exception as e:
+        print(f"Error enviando WhatsApp: {type(e).__name__}")  # sin imprimir la URL (lleva la apikey)
+        return False
+
+
+def descargar_diario(ticker: str) -> pd.DataFrame:
+    df = yf.Ticker(ticker).history(period="1y", interval="1d", auto_adjust=True)
+    return df.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+
+
+def calcular_pulso_tecnico(df: pd.DataFrame) -> dict:
+    if df.empty or len(df) < 35:
+        return {"senal": "NEUTRAL", "rsi": 50.0}
+    e9 = df["Close"].ewm(span=9, adjust=False).mean()
+    e21 = df["Close"].ewm(span=21, adjust=False).mean()
+    delta = df["Close"].diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rsi = float((100 - 100 / (1 + gain / loss.replace(0, float("nan")))).iloc[-1])
+
+    if e9.iloc[-2] <= e21.iloc[-2] and e9.iloc[-1] > e21.iloc[-1]:
+        senal = "CRUCE ALCISTA (EMA9 > EMA21)"
+    elif e9.iloc[-2] >= e21.iloc[-2] and e9.iloc[-1] < e21.iloc[-1]:
+        senal = "CRUCE BAJISTA (EMA9 < EMA21)"
+    elif e9.iloc[-1] > e21.iloc[-1]:
+        senal = "TENDENCIA ALCISTA"
+    else:
+        senal = "TENDENCIA BAJISTA"
+    return {"senal": senal, "rsi": round(rsi, 1)}
+
+
+def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, resistencia: float) -> str:
+    try:
+        df_ext = yf.Ticker(ticker).history(period="2d", interval="5m", prepost=True).dropna(subset=["Close"])
+        if df_ext.empty or cierre_ant <= 0:
+            return "Sin movimiento pre-market"
+        precio = float(df_ext["Close"].iloc[-1])
+        gap = (precio - cierre_ant) / cierre_ant * 100.0
+        nota = f"${precio:.2f} ({gap:+.2f}%)"
+        if resistencia and cierre_ant <= resistencia < precio:
+            nota += f" ROMPE RESISTENCIA ${resistencia:.2f}"
+        elif soporte and cierre_ant >= soporte > precio:
+            nota += f" PIERDE SOPORTE ${soporte:.2f}"
+        elif abs(gap) >= 1.5:
+            nota += " GAP FUERTE"
+        return nota
+    except Exception:
+        return "N/D"
+
+
+def ejecutar_barrido_autonomo():
+    watchlist = cargar_watchlist_dinamica()
+    if not watchlist:
+        print("Watchlist vacía. Agrega tickers desde la app para iniciar la vigilancia.")
+        return
+
+    print(f"Vigilando: {watchlist}")
+    arqueologo, vigia, experto = AgenteArqueologo(), AgenteVigíaComparador(), AgenteEstructuraMercado()
+    lineas = ["OPTIONBOT PRO - RADAR", f"{datetime.now().strftime('%d/%m/%Y %H:%M')} | {', '.join(watchlist)}\n"]
+
+    for ticker in watchlist:
+        try:
+            df = descargar_diario(ticker)
+            pulso = calcular_pulso_tecnico(df)
+            est = experto.analizar_estructura(ticker, df, usar_ia=False, solo_velas_cerradas=True)
+
+            base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
+            res = vigia.analizar_y_comparar(ticker, base)
+
+            macro, diag = res["macro"], res["diagnostico_noticias"]
+            probs, top1 = res["metricas_probabilidad"], res["top_analogos"][0]
+            cal = res.get("calendario") or []
+            agenda_txt = "; ".join(f"{e['fecha'][:10]} {e['evento']}" for e in cal[:2]) or "sin eventos de alto impacto"
+            pre = obtener_pulso_premercado(ticker, macro["precio_actual"], est["soporte_clave"], est["resistencia_clave"])
+
+            lineas.append(
+                f"* {ticker} ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
+                f"  Pre-mercado: {pre}\n"
+                f"  Estructura: {est['estado_estructura']} | Evento: {est['evento_smc']} ({est['severidad']})\n"
+                f"  Niveles: S ${est['soporte_clave']} / R ${est['resistencia_clave']}\n"
+                f"  Técnico: {pulso['senal']} | RSI {pulso['rsi']}\n"
+                f"  Noticias: {diag.get('sentimiento_general')} ({diag.get('puntaje_impacto')}/10)\n"
+                f"  Agenda: {agenda_txt}\n"
+                f"  Análogos (n={probs['n_analogos']}, solo contexto): subió a 15D en {probs['prob_subida_15d']}% | "
+                f"más cercano {top1['fecha']}\n"
+            )
+        except Exception as e:
+            lineas.append(f"* {ticker}: error ({type(e).__name__}: {str(e)[:60]})\n")
+
+    mensaje = "\n".join(lineas)
+    print(mensaje)
+    enviar_whatsapp(mensaje)
+
+
+if __name__ == "__main__":
+    ejecutar_barrido_autonomo()

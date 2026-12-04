@@ -63,15 +63,15 @@ def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, ana
     )
 
     fig.update_layout(
-        title=f"Proyección de Trayectorias Análogas (30 Días Hábiles) • {ticker}",
+        title=dict(text=f"Trayectorias análogas a 30 días hábiles · {ticker}", x=0.01, xanchor="left"),
         template="plotly_dark",
         paper_bgcolor="#060b12",
         plot_bgcolor="#0b1220",
         xaxis_title="Días hábiles posteriores al evento",
         yaxis_title="Precio Proyectado (USD)",
-        height=440,
-        margin=dict(l=10, r=10, t=40, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+        height=520,
+        margin=dict(l=10, r=10, t=50, b=10),
+        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="left", x=0, font=dict(size=12))
     )
     return fig
 
@@ -164,9 +164,34 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
             st.markdown("**Factores de Riesgo Macro:**")
             for r in diag.get("factores_riesgo_macro", []):
                 st.markdown(f"- {r}")
-        st.markdown("**Titulares recientes procesados:**")
-        for t in resultado["titulares"]:
-            st.caption(f"• {t}")
+        detalle = resultado.get("noticias_detalle") or []
+        if detalle:
+            st.markdown(f"**Titulares procesados ({len(detalle)}) por fuente:**")
+            por_fuente = {}
+            for d in detalle:
+                por_fuente.setdefault(d["fuente"], []).append(d)
+            for fuente, items in por_fuente.items():
+                st.markdown(f"**{fuente}** · {len(items)}")
+                for d in items:
+                    txt = f"[{d['titulo']}]({d['link']})" if d.get("link") else d["titulo"]
+                    st.caption(f"• {txt}" + (f" — {d['fecha']}" if d.get("fecha") else ""))
+        else:
+            st.markdown("**Titulares recientes procesados:**")
+            for t in resultado["titulares"]:
+                st.caption(f"• {t}")
+        st.caption("Fuentes consultadas: Yahoo Finance, SEC (EDGAR), Investing.com (EN/ES), Bloomberg Línea, "
+                   "TradingView, NYSE, Reuters, CNBC y Google News. Las que no respondan simplemente no aparecen.")
+
+    calendario = resultado.get("calendario") or []
+    with st.expander(f"🗓️ Calendario económico y eventos próximos ({len(calendario)})"):
+        if calendario:
+            st.dataframe(pd.DataFrame(calendario).rename(columns={
+                "fecha": "Fecha", "evento": "Evento", "impacto": "Impacto", "previo": "Previo", "pronostico": "Pronóstico"}),
+                use_container_width=True, hide_index=True)
+            st.caption("Eventos de EE. UU. de impacto alto o medio en los próximos 10 días y el próximo reporte de resultados. "
+                       "El Agente Vigía los cruza con los titulares. Horas en la zona del servidor.")
+        else:
+            st.info("No se pudo leer el calendario económico (o no hay eventos de impacto alto/medio próximos).")
 
     st.divider()
 

@@ -1,4 +1,8 @@
 import json
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -19,6 +23,34 @@ def _aplanar(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# Fuentes de titulares. Google News RSS con filtro "site:" devuelve título + enlace de cada medio sin
+# tener que raspar sus páginas (muchas tienen muro de pago o prohíben el scraping).
+FUENTES_WEB = [
+    # (nombre visible, dominio, idioma)
+    ("Investing.com", "investing.com", "en"),
+    ("Investing.com (ES)", "es.investing.com", "es"),
+    ("Bloomberg Línea", "bloomberglinea.com", "es"),
+    ("TradingView", "tradingview.com", "en"),
+    ("NYSE", "nyse.com", "en"),
+    ("Reuters", "reuters.com", "en"),
+    ("CNBC", "cnbc.com", "en"),
+]
+MAX_POR_FUENTE = 3
+MAX_TITULARES_TOTAL = 24
+DIAS_NOTICIAS = 7
+CALENDARIO_URLS = [
+    "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+    "https://nfs.faireconomy.media/ff_calendar_nextweek.json",
+]
+SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "OptionBotPro/1.0 (configura-tu-correo@ejemplo.com)")
+
+
+def _http_get(url: str, timeout: int = 7, user_agent: str = "Mozilla/5.0") -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
 class AgenteVigíaComparador:
     """
     Captura noticias (Yahoo + Google News RSS) y macro en vivo, y compara la situación
@@ -28,49 +60,161 @@ class AgenteVigíaComparador:
     def __init__(self):
         self.cerebro = CerebroFinanciero()
 
-    def _leer_google_news_rss(self, consulta: str, limite: int = 5) -> list[str]:
-        titulares = []
+    # ------------------------------------------------------------------ noticias
+    @staticmethod
+    def _nombre_empresa(ticker: str) -> str:
+        try:
+            info = yf.Ticker(ticker).info or {}
+            return str(info.get("shortName") or info.get("longName") or "").strip()
+        except Exception:
+            return ""
+
+    def _leer_google_news_rss(self, consulta: str, limite: int = 5, idioma: str = "en") -> list[dict]:
+        """Devuelve [{titulo, fecha, link}]. Falla en silencio (lista vacía)."""
         try:
             q = urllib.parse.quote(consulta)
-            url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                root = ET.fromstring(resp.read())
+            region = "hl=es-419&gl=CO&ceid=CO:es-419" if idioma == "es" else "hl=en-US&gl=US&ceid=US:en"
+            root = ET.fromstring(_http_get(f"https://news.google.com/rss/search?q={q}&{region}"))
+            out = []
             for item in root.findall("./channel/item")[:limite]:
-                t, p = item.find("title"), item.find("pubDate")
+                t, p, l = item.find("title"), item.find("pubDate"), item.find("link")
+                m = item.find("source")
                 if t is not None and t.text:
-                    fecha = p.text[:16] if (p is not None and p.text) else "Hoy"
-                    titulares.append(f"{t.text.strip()} ({fecha})")
+                    out.append({
+                        "medio": m.text.strip() if (m is not None and m.text) else "",
+                        "titulo": t.text.strip(),
+                        "fecha": p.text[:16] if (p is not None and p.text) else "",
+                        "link": l.text.strip() if (l is not None and l.text) else "",
+                    })
+            return out
         except Exception:
-            pass
-        return titulares
+            return []
 
-    def obtener_noticias_en_vivo(self, ticker: str) -> list[str]:
-        unificados, vistos = [], set()
-
-        def agregar(prefijo: str, titulo: str):
-            clave = titulo.lower()[:45]
-            if clave not in vistos:
-                vistos.add(clave)
-                unificados.append(f"[{prefijo}] {titulo}")
-
+    def _noticias_yahoo(self, ticker: str) -> list[dict]:
+        out = []
         try:
-            for item in (yf.Ticker(ticker).news or [])[:6]:
-                contenido = item.get("content", item) if isinstance(item, dict) else {}
-                titulo = contenido.get("title") or item.get("title")
+            for item in (yf.Ticker(ticker).news or [])[:MAX_POR_FUENTE + 3]:
+                c = item.get("content", item) if isinstance(item, dict) else {}
+                titulo = c.get("title") or item.get("title")
+                link = ""
+                lo = c.get("canonicalUrl") or c.get("clickThroughUrl")
+                if isinstance(lo, dict):
+                    link = lo.get("url", "")
+                fecha = str(c.get("pubDate") or "")[:10]
                 if titulo:
-                    agregar("Yahoo Finance", titulo.strip())
+                    out.append({"titulo": titulo.strip(), "fecha": fecha, "link": link})
         except Exception:
             pass
+        return out
 
-        for t in self._leer_google_news_rss(f"{ticker} stock OR earnings OR analyst", 5):
-            agregar(f"Google News • {ticker}", t)
-        for t in self._leer_google_news_rss("Federal Reserve interest rates OR US stock market inflation", 3):
-            agregar("Radar Macro Fed", t)
+    def _filings_sec(self, ticker: str) -> list[dict]:
+        """Últimos reportes oficiales (8-K, 10-Q, 6-K, 20-F...) desde el feed Atom de EDGAR."""
+        try:
+            url = (f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={urllib.parse.quote(ticker)}"
+                   "&type=&dateb=&owner=include&count=8&output=atom")
+            root = ET.fromstring(_http_get(url, user_agent=SEC_USER_AGENT))
+            ns = {"a": "http://www.w3.org/2005/Atom"}
+            out = []
+            for e in root.findall("a:entry", ns)[:MAX_POR_FUENTE + 2]:
+                t = e.find("a:title", ns)
+                u = e.find("a:updated", ns)
+                lk = e.find("a:link", ns)
+                if t is not None and t.text:
+                    out.append({"titulo": t.text.strip(), "fecha": (u.text[:10] if u is not None and u.text else ""),
+                                "link": lk.get("href", "") if lk is not None else ""})
+            return out
+        except Exception:
+            return []
 
-        if not unificados:
-            unificados.append(f"Sin titulares recientes para {ticker}; evaluar por precio y régimen VIX.")
-        return unificados[:12]
+    def obtener_noticias_detalladas(self, ticker: str) -> list[dict]:
+        """Titulares de todas las fuentes en paralelo: [{fuente, titulo, fecha, link}] sin duplicados."""
+        nombre = self._nombre_empresa(ticker)
+        base = f'("{nombre}" OR {ticker})' if nombre else f"{ticker} stock"
+
+        tareas = {
+            "Yahoo Finance": lambda: self._noticias_yahoo(ticker),
+            "SEC (EDGAR)": lambda: self._filings_sec(ticker),
+        }
+        for nombre_f, dominio, idioma in FUENTES_WEB:
+            tareas[nombre_f] = (lambda d=dominio, i=idioma: self._leer_google_news_rss(
+                f"{base} site:{d} when:{DIAS_NOTICIAS}d", MAX_POR_FUENTE + 2, i))
+        # Genéricas al final: así un artículo de una fuente específica se atribuye a ella y no al buscador
+        tareas["Otros medios"] = lambda: self._leer_google_news_rss(f"{base} stock when:{DIAS_NOTICIAS}d", MAX_POR_FUENTE + 3)
+        tareas["Radar Macro Fed"] = lambda: self._leer_google_news_rss(
+            f"Federal Reserve OR inflation OR \"stock market\" when:{DIAS_NOTICIAS}d", 3)
+
+        resultados = {}
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futuros = {k: ex.submit(f) for k, f in tareas.items()}
+            for k, fut in futuros.items():
+                try:
+                    resultados[k] = fut.result(timeout=15)
+                except Exception:
+                    resultados[k] = []
+
+        detalle, vistos = [], set()
+        for fuente, items in resultados.items():
+            n = 0
+            for it in items:
+                clave = re.sub(r"\W+", "", it["titulo"].lower())[:50]
+                if clave in vistos:
+                    continue
+                vistos.add(clave)
+                nombre_fuente = f"Otros medios · {it['medio']}" if (fuente == "Otros medios" and it.get("medio")) else fuente
+                detalle.append({"fuente": nombre_fuente, **it})
+                n += 1
+                if n >= (MAX_POR_FUENTE + 2 if fuente == "SEC (EDGAR)" else MAX_POR_FUENTE):
+                    break
+        return detalle[:MAX_TITULARES_TOTAL]
+
+    def obtener_noticias_en_vivo(self, ticker: str, detalle: list[dict] | None = None) -> list[str]:
+        detalle = detalle if detalle is not None else self.obtener_noticias_detalladas(ticker)
+        if not detalle:
+            return [f"Sin titulares recientes para {ticker}; evaluar por precio y régimen VIX."]
+        return [f"[{d['fuente']}] {d['titulo']}" + (f" ({d['fecha']})" if d.get("fecha") else "") for d in detalle]
+
+    # ------------------------------------------------------------ calendario
+    @staticmethod
+    def _proximo_earnings(ticker: str) -> str | None:
+        try:
+            cal = yf.Ticker(ticker).calendar
+            if isinstance(cal, dict) and cal.get("Earnings Date"):
+                f = cal["Earnings Date"]
+                f = f[0] if isinstance(f, (list, tuple)) else f
+                if hasattr(f, "strftime"):
+                    return f.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+        return None
+
+    def obtener_calendario_economico(self, ticker: str, dias: int = 10) -> list[dict]:
+        """Eventos macro de EE. UU. de impacto alto/medio en los próximos días + reporte de resultados del ticker."""
+        eventos = []
+        ahora = datetime.now().astimezone()
+        limite = ahora + timedelta(days=dias)
+        for url in CALENDARIO_URLS:
+            try:
+                for e in json.loads(_http_get(url)):
+                    if e.get("country") != "USD" or e.get("impact") not in ("High", "Medium"):
+                        continue
+                    f = datetime.fromisoformat(str(e["date"]))
+                    if ahora - timedelta(hours=12) <= f <= limite:
+                        eventos.append({
+                            "fecha": f.strftime("%Y-%m-%d %H:%M"), "evento": e.get("title", ""),
+                            "impacto": "ALTO" if e["impact"] == "High" else "MEDIO",
+                            "previo": e.get("previous", ""), "pronostico": e.get("forecast", ""),
+                            "_orden": f,
+                        })
+            except Exception:
+                continue
+        eventos.sort(key=lambda x: x["_orden"])
+        for e in eventos:
+            e.pop("_orden", None)
+        earn = self._proximo_earnings(ticker)
+        if earn:
+            eventos.insert(0, {"fecha": earn, "evento": f"Reporte de resultados de {ticker}", "impacto": "ALTO",
+                               "previo": "", "pronostico": ""})
+        return eventos[:20]
 
     def obtener_contexto_macro_actual(self, ticker: str) -> dict:
         def bajar(simbolo: str) -> pd.DataFrame:
@@ -95,14 +239,22 @@ class AgenteVigíaComparador:
         return float(np.dot(a, b) / n) if n else 0.0
 
     def analizar_y_comparar(self, ticker: str, base_historica: list[dict]) -> dict:
-        titulares = self.obtener_noticias_en_vivo(ticker)
+        noticias_detalle = self.obtener_noticias_detalladas(ticker)
+        titulares = self.obtener_noticias_en_vivo(ticker, noticias_detalle)
+        calendario = self.obtener_calendario_economico(ticker)
         macro = self.obtener_contexto_macro_actual(ticker)
+        agenda = "\n".join(
+            f"- {e['fecha']} [{e['impacto']}] {e['evento']}" + (f" (previo {e['previo']}, pron. {e['pronostico']})" if e.get("previo") or e.get("pronostico") else "")
+            for e in calendario) or "- Sin eventos de alto impacto detectados."
 
         prompt_vigia = (
             f"Eres el Agente Vigía de un fondo cuantitativo. Analiza estos titulares junto con los datos de hoy:\n"
             f"- Precio {ticker}: ${macro['precio_actual']} ({macro['variacion_1d_%']}%)\n"
             f"- SPY: {macro['spy_var_1d_%']}% | VIX: {macro['vix_actual']} | Bono 10Y: {macro['bono_10y_%']}%\n\n"
-            "Titulares:\n" + "\n".join("- " + t for t in titulares) + "\n\n"
+            "Titulares (de varias fuentes: Yahoo, Investing, Bloomberg Línea, TradingView, NYSE, SEC, Reuters, CNBC):\n"
+            + "\n".join("- " + t for t in titulares) + "\n\n"
+            "Agenda económica próxima (calendario):\n" + agenda + "\n\n"
+            "Cruza los titulares con la agenda: indica si algún evento próximo puede cambiar el panorama. "
             "Devuelve ÚNICAMENTE un JSON con: "
             '"sentimiento_general" (ALCISTA | BAJISTA | NEUTRAL | VOLATIL_MIXTO), '
             '"puntaje_impacto" (entero 1 a 10), '
@@ -181,6 +333,8 @@ class AgenteVigíaComparador:
             "ticker": ticker,
             "macro": macro,
             "titulares": titulares,
+            "noticias_detalle": noticias_detalle,
+            "calendario": calendario,
             "diagnostico_noticias": diag,
             "top_analogos": top,
             "metricas_probabilidad": prob,

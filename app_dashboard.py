@@ -1284,7 +1284,7 @@ if bot_activo:
 # ==============================================================================
 t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest = st.tabs([
     "📊 TradingView & Técnico",
-    f"🧠 Agentes IA ({ticker})",
+    "🧠 Agente IA",
     "🎯 Payoff & Campana IA",
     "📈 Cadena Opciones (CALL / PUT)",
     f"🏢 Informe Fundamental ({ticker})",
