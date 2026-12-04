@@ -6,6 +6,7 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 import backtest as bt
+import interpretacion_backtest as ib
 
 
 COLOR_VEREDICTO = {"ventaja": "#00e89a", "peor que la base": "#ff4d6d",
@@ -130,7 +131,7 @@ def _correr(ticker: str, anos: int, costo_bps: float, con_modelo: bool):
 
 def renderizar_pestana_backtest(ticker_default: str = "NU"):
     st.markdown("## 🧪 Backtest de señales")
-    st.caption("Módulo vista_backtest · versión 3 (velas)")
+    st.caption("Módulo vista_backtest · versión 4 (diagnóstico + IA)")
     st.caption(
         "Prueba con historia real si las señales (CHoCH, BOS, rupturas, CRT) habrían superado al azar. "
         "Entra a la apertura del día siguiente, descuenta costos y compara con la línea base."
@@ -178,6 +179,14 @@ def renderizar_pestana_backtest(ticker_default: str = "NU"):
     vista = bt.formatear(res[res["horizonte"] == h]).drop(columns=["h(d)"])
     st.dataframe(vista, use_container_width=True, hide_index=True)
 
+    diag = ib.diagnosticar(res, h, anos)
+    st.subheader("🧭 Diagnóstico automático")
+    with st.expander("🎯 Metas para dar por válida una señal", expanded=False):
+        for meta, expl in ib.METAS:
+            st.markdown(f"- **{meta}:** {expl}")
+    st.dataframe(diag, use_container_width=True, hide_index=True)
+    st.markdown(ib.interpretacion_basica(diag, ticker, h, anos))
+
     st.subheader("📈 Velas y señales")
     st.caption("▲ verde/▼ rojo = el movimiento que sugería la señal ganó o perdió a los días elegidos; "
                "gris = todavía sin resultado. ▲ es señal de compra y ▼ de venta. Toca un triángulo para ver el detalle.")
@@ -206,6 +215,25 @@ def renderizar_pestana_backtest(ticker_default: str = "NU"):
             st.json(mod, expanded=False)
         else:
             st.warning(mod.get("motivo", "Sin datos suficientes."))
+
+    st.subheader("🧠 Interpretación del agente IA")
+    clave_ia = f"{ticker}|{anos}|{costo}|{con_modelo}|{h}"
+    if "bt_ia" not in st.session_state:
+        st.session_state["bt_ia"] = {}
+    if st.button("🧠 Interpretar con IA", use_container_width=True, key="bt_ia_btn"):
+        with st.spinner("El agente está analizando los resultados…"):
+            try:
+                prompt = ib.construir_prompt_ia(res, diag, ticker, h, anos, costo, mod)
+                st.session_state["bt_ia"][clave_ia] = ib.interpretar_con_ia(prompt)
+            except Exception as e:
+                st.session_state["bt_ia"][clave_ia] = (
+                    f"⚠️ No se pudo consultar la IA ({type(e).__name__}). Revisa GEMINI_API_KEY / GROQ_API_KEY en Secrets. "
+                    "El diagnóstico automático de arriba sigue siendo válido.")
+    if clave_ia in st.session_state["bt_ia"]:
+        st.markdown(st.session_state["bt_ia"][clave_ia])
+        st.caption("La IA solo redacta lo que muestran los números; el estado de cada señal lo deciden las metas.")
+    else:
+        st.caption("Pulsa el botón para una lectura en lenguaje claro de esta tabla (cambia con el horizonte elegido).")
 
     st.download_button("📥 Descargar resultados (CSV)", res.to_csv(index=False).encode("utf-8"),
                        file_name=f"backtest_{ticker}.csv", mime="text/csv")
