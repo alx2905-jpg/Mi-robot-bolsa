@@ -6,8 +6,6 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from scipy.stats import norm
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.calibration import CalibratedClassifierCV
 from datetime import datetime
 import time
 import html
@@ -21,7 +19,9 @@ from selector_opciones import (
     obtener_alerta_earnings,
     calcular_iv_rank,
     seleccionar_top5_contratos,
+    decidir_direccion,
 )
+from modelo_probabilidad import entrenar_y_predecir
 from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 
 
@@ -144,7 +144,7 @@ def calcular_metricas_ibkr_cadena(
     precio_actual: float,
     iv_rank_val: float,
 ) -> dict:
-    """Calcula las 13 métricas superiores estilo Interactive Brokers (IBKR)."""
+    """Métricas de cadena calculadas con datos reales de Yahoo (sin valores inventados)."""
     c_vol = int(calls["volume"].fillna(0).sum()) if "volume" in calls.columns else 0
     p_vol = int(puts["volume"].fillna(0).sum()) if "volume" in puts.columns else 0
     vol_opc_total = c_vol + p_vol
@@ -166,34 +166,24 @@ def calcular_metricas_ibkr_cadena(
         if pd.notna(val_iv) and float(val_iv) > 0:
             iv_atm = round(float(val_iv) * 100.0, 1)
 
-    cie_vi = round(iv_atm * 1.03, 3)
-    cambio_vi = round(iv_atm - cie_vi, 3)
     ratio_vi_vh = round(iv_atm / max(1.0, vol_hist_30d), 2)
 
-    vwap_est = precio_actual
     cam_vol_opc = 0.0
     try:
         v_dia = float(df_diario["Volume"].iloc[-1])
         v_prom = float(df_diario["Volume"].tail(20).mean())
         if v_prom > 0:
             cam_vol_opc = round(((v_dia - v_prom) / v_prom) * 100.0, 3)
-        if v_dia > 0:
-            tp = (df_diario["High"].iloc[-1] + df_diario["Low"].iloc[-1] + df_diario["Close"].iloc[-1]) / 3.0
-            vwap_est = round(float(tp), 4)
     except Exception:
         pass
 
     return {
-        "vwap": vwap_est,
         "vol_opc": vol_opc_total,
         "ultimo_vi": iv_atm,
         "vi_vh_ratio": ratio_vi_vh,
-        "rango_iv_52s": int(round(iv_rank_val)),
-        "porc_vi_52s": int(round(iv_rank_val)),
+        "iv_rank_est": int(round(iv_rank_val)),
         "int_pc": int_pc,
         "vol_pc": vol_pc,
-        "cie_vi": cie_vi,
-        "cambio_vi": cambio_vi,
         "vol_hist": round(vol_hist_30d, 3),
         "cierre_vol_hist": round(vol_hist_prev, 3),
         "cam_vol_opc": cam_vol_opc,
@@ -525,7 +515,7 @@ st.markdown("""
     }
     .ibkr-strip-13 {
         display: grid;
-        grid-template-columns: repeat(13, 1fr);
+        grid-template-columns: repeat(9, 1fr);
         gap: 4px;
         background-color: #0b0f17;
         border: 1px solid #1e2838;
@@ -644,7 +634,8 @@ st.sidebar.divider()
 st.sidebar.subheader("🛡️ Gestión de Capital")
 capital_cuenta = st.sidebar.number_input("Capital de Cuenta (USD):", min_value=500, max_value=1000000, value=5000, step=500)
 riesgo_operacion_pct = st.sidebar.slider("Riesgo Máx. por Operación (%):", min_value=1.0, max_value=10.0, value=2.0, step=0.5)
-umbral_confianza = st.sidebar.slider("Confianza Mínima IA (%):", min_value=50, max_value=99, value=97)
+umbral_confianza = st.sidebar.slider("Probabilidad mínima del modelo (%):", min_value=34, max_value=80, value=45,
+    help="Con 3 clases (sube/neutro/baja) una probabilidad >50% ya es una señal fuerte; 97% no ocurre.")
 
 
 # ==============================================================================
@@ -706,6 +697,26 @@ def extraer_valor_numerico_fila(fila: pd.Series, palabras_clave: list[str], defa
     return default
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def calcular_modelo_cacheado(symbol: str, clave_ultima_fecha: str, _df: pd.DataFrame) -> dict:
+    """Entrena el modelo como máximo 1 vez/hora por ticker (antes: cada 60 s). `_df` no se hashea."""
+    return entrenar_y_predecir(_df)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cargar_cadena_cacheada(symbol: str, vencimiento: str):
+    chain = yf.Ticker(symbol).option_chain(vencimiento)
+    return chain.calls.copy(), chain.puts.copy()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def listar_vencimientos(symbol: str) -> list:
+    try:
+        return list(yf.Ticker(symbol).options or [])
+    except Exception:
+        return []
+
+
 @st.cache_data(ttl=60)
 def cargar_datos_y_modelo(symbol, inter):
     activo = yf.Ticker(symbol)
@@ -714,31 +725,7 @@ def cargar_datos_y_modelo(symbol, inter):
         return None, None, None, {}, [], []
 
     df_diario['Ret_1d'] = df_diario['Close'].pct_change()
-    df_diario['EMA_21'] = df_diario['Close'].ewm(span=21, adjust=False).mean()
-    df_diario['Dist_EMA21'] = (df_diario['Close'] - df_diario['EMA_21']) / df_diario['EMA_21']
-
-    delta = df_diario['Close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-    df_diario['RSI'] = 100 - (100 / (1 + (gain / loss)))
-    df_diario['Vol_20d'] = df_diario['Ret_1d'].rolling(20).std()
-    df_diario['Vol_Rel'] = df_diario['Volume'] / df_diario['Volume'].rolling(20).mean()
-    df_diario['Target'] = (df_diario['Close'].shift(-5) / df_diario['Close'] - 1 >= 0.02).astype(int)
-
-    features = ['Ret_1d', 'Dist_EMA21', 'RSI', 'Vol_20d', 'Vol_Rel']
-    df_feat = df_diario[features].replace([np.inf, -np.inf], np.nan).ffill().bfill()
-    df_clean = df_feat.copy()
-    df_clean['Target'] = df_diario['Target']
-    df_clean = df_clean.iloc[:-5].dropna()
-
-    corte = int(len(df_clean) * 0.8)
-    y_train = df_clean['Target'].iloc[:corte]
-    if len(df_clean) >= 30 and y_train.nunique() > 1:
-        modelo = CalibratedClassifierCV(RandomForestClassifier(n_estimators=200, max_depth=5, random_state=42), method='isotonic', cv=3)
-        modelo.fit(df_clean[features].iloc[:corte], y_train)
-        prob_call = float(modelo.predict_proba(df_feat.iloc[[-1]])[:, 1][0])
-    else:
-        prob_call = 0.50
+    modelo = calcular_modelo_cacheado(symbol, str(df_diario.index[-1]), df_diario[['Open', 'High', 'Low', 'Close', 'Volume']])
 
     periodo_velas = "6mo" if inter == "1d" else "1mo" if inter == "1h" else "5d"
     df_velas = activo.history(period=periodo_velas, interval=inter).dropna(subset=['Close', 'Open', 'High', 'Low']).tail(80)
@@ -796,13 +783,14 @@ def cargar_datos_y_modelo(symbol, inter):
     except Exception:
         insiders_limpios = []
 
-    return df_diario, df_velas, prob_call, info, noticias_limpias, insiders_limpios
+    return df_diario, df_velas, modelo, info, noticias_limpias, insiders_limpios
 
 
-@st.cache_data(ttl=120)
-def ejecutar_agente_estructura_cache(symbol: str, df_base: pd.DataFrame) -> dict:
+@st.cache_data(ttl=120, show_spinner=False)
+def ejecutar_agente_estructura_cache(symbol: str, clave_ultima_fecha: str, _df_base: pd.DataFrame) -> dict:
+    """Clave = ticker + fecha de la última vela (no se hashea el DataFrame completo). Solo velas cerradas."""
     agente = AgenteEstructuraMercado()
-    return agente.analizar_estructura(symbol, df_base)
+    return agente.analizar_estructura(symbol, _df_base, usar_ia=False, solo_velas_cerradas=True)
 
 
 PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
@@ -1213,15 +1201,16 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
 # 3. EJECUCIÓN PRINCIPAL & LECTURA EN TIEMPO REAL
 # ==============================================================================
 with st.spinner(f"Conectando cotización en vivo, estructura SMC y fundamentales de {ticker} ({intervalo})..."):
-    df_diario, df_velas, prob_call, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
+    df_diario, df_velas, modelo_ia, info_empresa, noticias_empresa, insiders_empresa = cargar_datos_y_modelo(ticker, intervalo)
 
 if df_diario is None or df_velas is None or df_velas.empty:
     st.error(f"❌ No se encontraron datos para el ticker **'{ticker}'**. Verifique que el símbolo exista (ej. AAPL, NU, DIS, SPY).")
     st.stop()
 
-est_smc = ejecutar_agente_estructura_cache(ticker, df_diario)
+est_smc = ejecutar_agente_estructura_cache(ticker, f"{df_diario.index[-1]}_{df_diario['Close'].iloc[-1]:.4f}", df_diario)
 
-prob_put = 1.0 - prob_call
+prob_call = modelo_ia["prob_sube"]
+prob_put = modelo_ia["prob_baja"]
 cierre_ayer_diario = float(df_diario['Close'].iloc[-2]) if len(df_diario) >= 2 else float(df_diario['Close'].iloc[-1])
 
 vivo = obtener_cotizacion_tiempo_real(
@@ -1259,10 +1248,20 @@ else:
 
 m3.metric("SOPORTE / RESIST.", f"${est_smc['soporte_clave']} / ${est_smc['resistencia_clave']}")
 m4.metric("VOLUMEN HOY", f"{volumen/1e6:.2f}M", f"{est_smc['volumen_relativo']}x prom.")
-m5.metric("IA CALL", f"{prob_call*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
-m6.metric("IA PUT", f"{prob_put*100:.1f}%", delta=f"Meta ≥ {umbral_confianza}%")
+m5.metric("MODELO: SUBE ≥2%/5d", f"{prob_call*100:.1f}%", delta=f"Base hist. {modelo_ia.get('tasa_base', {}).get('SUBE', 0)*100:.0f}%", delta_color="off")
+m6.metric("MODELO: BAJA ≤-2%/5d", f"{prob_put*100:.1f}%", delta=f"Base hist. {modelo_ia.get('tasa_base', {}).get('BAJA', 0)*100:.0f}%", delta_color="off")
 m7.metric("RSI (14)", f"{rsi_actual:.1f}")
 m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
+
+if not modelo_ia.get("valido"):
+    st.caption(f"⚠️ Modelo no disponible: {modelo_ia.get('motivo', '')}")
+else:
+    acc, base_acc = modelo_ia.get("accuracy_oos"), modelo_ia.get("accuracy_base")
+    st.caption(
+        f"Modelo de 3 clases (±{modelo_ia['umbral_pct']:.0f}% a {modelo_ia['horizonte_dias']} días), validado fuera de muestra: "
+        f"acierto {acc if acc is not None else 'N/D'} vs. {base_acc if base_acc is not None else 'N/D'} de predecir siempre la clase más común. "
+        "Si no supera a la base, trátalo como ruido. Herramienta educativa, no asesoría financiera."
+    )
 
 if bot_activo and vivo.get("disponible") and vivo.get("alerta_sesion"):
     if vivo["nivel_alerta"] == "ALCISTA":
@@ -1445,6 +1444,8 @@ with t_payoff:
         f"{pos_riesgo['contratos_sugeridos']} contrato(s)",
         f"Inv: ${pos_riesgo['inversion_total']:,.0f} (SL 50%: -${pos_riesgo['riesgo_real_usd']:,.0f})",
     )
+    if pos_riesgo.get("mensaje"):
+        st.warning(pos_riesgo["mensaje"])
 
     min_p = max(0.5, precio_actual - sigma_dolares * 2.8)
     max_p = precio_actual + sigma_dolares * 2.8
@@ -1514,13 +1515,14 @@ with t_payoff:
 # --- TAB 4: SELECTOR PROBABILÍSTICO TOP 5 + CADENA DUAL VISUAL ESTILO IBKR ---
 with t_options:
     activo = yf.Ticker(ticker)
-    if activo.options:
-        lista_vencs = list(activo.options[:12])
+    lista_vencs = listar_vencimientos(ticker)[:12]
+    if lista_vencs:
         etiquetas_venc = []
         for v_str in lista_vencs:
             dt_v = datetime.strptime(v_str, "%Y-%m-%d")
             d_rest = max(1, (dt_v - datetime.now()).days)
-            etiquetas_venc.append(f"{dt_v.strftime('%b%d\'%y')} · {d_rest} Días")
+            fecha_txt = dt_v.strftime("%b%d'%y")
+            etiquetas_venc.append(f"{fecha_txt} · {d_rest} Días")
 
         idx_venc_sel = st.radio(
             "Vencimientos Disponibles:",
@@ -1532,9 +1534,9 @@ with t_options:
         dias_venc = max(1, (datetime.strptime(venc_elegido, "%Y-%m-%d") - datetime.now()).days)
         T = dias_venc / 365.0
 
-        chain = activo.option_chain(venc_elegido)
-        calls = chain.calls[(chain.calls['strike'] >= precio_actual * 0.78) & (chain.calls['strike'] <= precio_actual * 1.28)].copy()
-        puts = chain.puts[(chain.puts['strike'] >= precio_actual * 0.78) & (chain.puts['strike'] <= precio_actual * 1.28)].copy()
+        calls_all, puts_all = cargar_cadena_cacheada(ticker, venc_elegido)
+        calls = calls_all[(calls_all['strike'] >= precio_actual * 0.78) & (calls_all['strike'] <= precio_actual * 1.28)].copy()
+        puts = puts_all[(puts_all['strike'] >= precio_actual * 0.78) & (puts_all['strike'] <= precio_actual * 1.28)].copy()
 
         iv_prom = float(pd.concat([calls['impliedVolatility'], puts['impliedVolatility']]).mean() * 100) if not calls.empty else 35.0
         info_iv = calcular_iv_rank(df_diario, iv_prom)
@@ -1565,13 +1567,33 @@ with t_options:
             puts=puts,
             precio_actual=precio_actual,
             T=T,
-            prob_call_rf=prob_call,
-            inteligencia_ia=intel_ticker,
-            presupuesto_max=presupuesto_max
+            prob_sube=prob_call,
+            prob_baja=prob_put,
+            presupuesto_max=presupuesto_max,
         )
 
-        st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} Recomendados (Presupuesto ≤ ${presupuesto_max} | Confianza Combinada: {prob_comb}%)")
-        if not df_top5.empty:
+        if intel_ticker:
+            pa = intel_ticker["metricas_probabilidad"]
+            st.caption(
+                f"Contexto de los Agentes IA: {intel_ticker['diagnostico_noticias'].get('sentimiento_general')} · "
+                f"{pa.get('n_analogos', 0)} análogos históricos (muestra pequeña: no entra en el cálculo del Top 5)."
+            )
+
+        if dir_sugerida == "ESPERAR":
+            st.subheader("⏸️ Sin ventaja clara del modelo: ESPERAR")
+            st.info(
+                f"Sube {prob_call*100:.1f}% vs. baja {prob_put*100:.1f}%: la diferencia es menor al "
+                "mínimo para sugerir una dirección. No se fuerza una operación."
+            )
+            df_top5 = pd.DataFrame()
+        elif prob_comb < umbral_confianza:
+            st.subheader(f"🎯 Top 5 {dir_sugerida} (probabilidad del modelo {prob_comb}% < mínimo {umbral_confianza}%)")
+            st.caption("Se muestran como referencia; el modelo no alcanza tu umbral.")
+        else:
+            st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} (Presupuesto ≤ ${presupuesto_max} | Modelo: {prob_comb}%)")
+        if dir_sugerida == "ESPERAR":
+            pass
+        elif not df_top5.empty:
             st.dataframe(df_top5, use_container_width=True, hide_index=True)
 
             col_sel_c1, col_sel_c2 = st.columns([2.5, 1.5])
@@ -1604,7 +1626,10 @@ with t_options:
                     }
                     st.success(f"✅ Cargado {dir_sugerida} ${sel_datos['strike']:.2f}. Abre la pestaña **🎯 Payoff & Campana IA** arriba para verlo.")
         else:
-            st.warning(f"No hay contratos {dir_sugerida} con costo total ≤ **${presupuesto_max}** para este vencimiento. Aumente el presupuesto en la barra lateral o elija un vencimiento más cercano.")
+            st.warning(
+                f"No hay contratos {dir_sugerida} que cumplan: costo ≤ **${presupuesto_max}**, cotización bid/ask viva, "
+                "interés abierto ≥ 50 y spread ≤ 25%. Sube el presupuesto o prueba otro vencimiento."
+            )
 
         # --- SECCIÓN INFERIOR ESTILO INTERACTIVE BROKERS (IBKR): CINTA DE 13 MÉTRICAS + TABLA VISUAL DUAL ---
         st.divider()
@@ -1612,21 +1637,17 @@ with t_options:
 
         ibkr_m = calcular_metricas_ibkr_cadena(calls, puts, df_diario, precio_actual, info_iv["iv_rank"])
         vol_opc_str = f"{ibkr_m['vol_opc']/1000:.1f}K" if ibkr_m["vol_opc"] >= 1000 else f"{ibkr_m['vol_opc']}"
-        c_vi_cls = "pos" if ibkr_m["cambio_vi"] > 0 else "neg" if ibkr_m["cambio_vi"] < 0 else ""
         c_vo_cls = "pos" if ibkr_m["cam_vol_opc"] > 0 else "neg" if ibkr_m["cam_vol_opc"] < 0 else ""
 
+        st.caption("IV Rank estimado con volatilidad realizada (Yahoo no entrega historial de IV).")
         st.markdown(f"""
         <div class="ibkr-strip-13">
-            <div class="ibkr-cell"><div class="ibkr-lbl">VWAP</div><div class="ibkr-val">{ibkr_m['vwap']:.4f}</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Vol. opc.</div><div class="ibkr-val">{vol_opc_str}</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Último VI</div><div class="ibkr-val">{ibkr_m['ultimo_vi']}%</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">VI/Vol. hist.</div><div class="ibkr-val">{ibkr_m['vi_vh_ratio']:.2f}</div></div>
-            <div class="ibkr-cell"><div class="ibkr-lbl">Rango IV 52S</div><div class="ibkr-val">{ibkr_m['rango_iv_52s']}</div></div>
-            <div class="ibkr-cell"><div class="ibkr-lbl">Porc. VI 52S</div><div class="ibkr-val">{ibkr_m['porc_vi_52s']}%</div></div>
+            <div class="ibkr-cell"><div class="ibkr-lbl">IV Rank (est.)</div><div class="ibkr-val">{ibkr_m['iv_rank_est']}%</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Int. P/C</div><div class="ibkr-val">{ibkr_m['int_pc']:.2f}</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Vol. P/C</div><div class="ibkr-val">{ibkr_m['vol_pc']:.2f}</div></div>
-            <div class="ibkr-cell"><div class="ibkr-lbl">Cie. VI</div><div class="ibkr-val">{ibkr_m['cie_vi']:.3f}%</div></div>
-            <div class="ibkr-cell"><div class="ibkr-lbl">Cambio VI</div><div class="ibkr-val {c_vi_cls}">{ibkr_m['cambio_vi']:+.3f}</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Vol. hist.</div><div class="ibkr-val">{ibkr_m['vol_hist']:.3f}%</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Cierre vol. hist.</div><div class="ibkr-val">{ibkr_m['cierre_vol_hist']:.3f}%</div></div>
             <div class="ibkr-cell"><div class="ibkr-lbl">Cam. vol. opc.</div><div class="ibkr-val {c_vo_cls}">{ibkr_m['cam_vol_opc']:+.3f}%</div></div>
