@@ -1,341 +1,356 @@
-import os
-import json
-import urllib.request
+"""Agente de estructura de mercado: SMC (CHoCH / BOS), CRT (Candle Range Theory),
+soportes/resistencias y tamaño de posición.
+
+Diseño: todo el cálculo de señales es determinístico y no usa red ni IA, así que
+se puede reutilizar tal cual en el backtest (backtest.py). La IA solo redacta el
+diagnóstico y es opcional (usar_ia=True).
+"""
+from __future__ import annotations
+
+from datetime import datetime, time as dtime
+from zoneinfo import ZoneInfo
+
 import numpy as np
 import pandas as pd
 
+VENTANA_PIVOTE = 4          # velas a cada lado para confirmar un swing
+PERSISTENCIA_RUPTURA = 3    # una ruptura sigue "vigente" este nº de velas
+UMBRAL_VOL_CONFIRMA = 1.2   # volumen relativo mínimo para marcar confirmación
+MIN_VELAS = 35
 
+
+# ----------------------------------------------------------------- utilidades
+def hay_vela_en_formacion(df: pd.DataFrame) -> bool:
+    """True si la última vela diaria corresponde a hoy y el mercado de EE. UU. aún no cerró."""
+    try:
+        ny = ZoneInfo("America/New_York")
+        ahora = datetime.now(ny)
+        ultima = pd.Timestamp(df.index[-1])
+        ultima_fecha = ultima.date()
+        if ultima_fecha != ahora.date():
+            return False
+        if ahora.weekday() >= 5:
+            return False
+        return dtime(9, 30) <= ahora.time() < dtime(16, 15)
+    except Exception:
+        return False
+
+
+def _atr(df: pd.DataFrame, n: int = 14) -> float:
+    h, l, c = df["High"].values, df["Low"].values, df["Close"].values
+    if len(df) < n + 1:
+        return float(np.mean(h - l))
+    pc = c[:-1]
+    tr = np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - pc), np.abs(l[1:] - pc)))
+    return float(np.mean(tr[-n:]))
+
+
+def detectar_pivotes(df: pd.DataFrame, ventana: int = VENTANA_PIVOTE) -> tuple[list[dict], list[dict]]:
+    """Swing highs/lows confirmados (vectorizado). Empates: se toma el primer extremo."""
+    highs, lows = df["High"].values.astype(float), df["Low"].values.astype(float)
+    fechas = [str(i)[:10] for i in df.index]
+    n = len(df)
+    if n < 2 * ventana + 1:
+        return [], []
+
+    wh = np.lib.stride_tricks.sliding_window_view(highs, 2 * ventana + 1)
+    wl = np.lib.stride_tricks.sliding_window_view(lows, 2 * ventana + 1)
+    ch, cl = wh[:, ventana], wl[:, ventana]
+    es_sh = (ch > wh[:, :ventana].max(axis=1)) & (ch >= wh[:, ventana + 1:].max(axis=1))
+    es_sl = (cl < wl[:, :ventana].min(axis=1)) & (cl <= wl[:, ventana + 1:].min(axis=1))
+
+    sh = [{"idx": int(i + ventana), "fecha": fechas[i + ventana], "precio": float(ch[i])}
+          for i in np.flatnonzero(es_sh)]
+    sl = [{"idx": int(i + ventana), "fecha": fechas[i + ventana], "precio": float(cl[i])}
+          for i in np.flatnonzero(es_sl)]
+    return sh, sl
+
+
+def agrupar_niveles(pivotes: list[dict], tolerancia_pct: float) -> list[dict]:
+    """Agrupa pivotes cercanos en zonas; tolerancia proporcional a la volatilidad (ATR)."""
+    zonas: list[dict] = []
+    for p in sorted(pivotes, key=lambda x: x["precio"]):
+        for z in zonas:
+            if abs(p["precio"] - z["nivel"]) / z["nivel"] <= tolerancia_pct:
+                z["precios"].append(p["precio"])
+                z["nivel"] = float(np.mean(z["precios"]))
+                z["toques"] += 1
+                break
+        else:
+            zonas.append({"nivel": p["precio"], "precios": [p["precio"]], "toques": 1})
+    return zonas
+
+
+def _nivel_cercano(zonas: list[dict], precio: float, arriba: bool) -> float | None:
+    """Zona más cercana por encima (resistencia) o por debajo (soporte); toques desempatan."""
+    cand = [z for z in zonas if (z["nivel"] > precio if arriba else z["nivel"] < precio)]
+    if not cand:
+        return None
+    return min(cand, key=lambda z: (abs(z["nivel"] - precio), -z["toques"]))["nivel"]
+
+
+# ------------------------------------------------------------------------ CRT
+def analizar_crt(df: pd.DataFrame) -> dict:
+    """
+    Candle Range Theory sobre las dos últimas velas CERRADAS del DataFrame.
+    - Sweep: barre UN solo extremo de la vela CRT y cierra DENTRO de su rango.
+    - Expansión: cierra fuera del rango CRT.
+    - Outside bar: barre ambos extremos (sin sesgo).
+    """
+    v_crt, v_act = df.iloc[-2], df.iloc[-1]
+    hi, lo = round(float(v_crt["High"]), 2), round(float(v_crt["Low"]), 2)
+    mid = round((hi + lo) / 2.0, 2)
+    rango = max(1e-9, hi - lo)
+    a_hi, a_lo, a_cl = float(v_act["High"]), float(v_act["Low"]), float(v_act["Close"])
+
+    barre_low, barre_high = a_lo < lo, a_hi > hi
+    dentro = lo <= a_cl <= hi
+
+    sesgo, tipo = "NEUTRAL", "RANGO"
+    patron = f"Dentro de rango CRT (${lo:.2f} - ${hi:.2f})"
+    detalle = f"Rango CRT previo: Low ${lo:.2f} | 50% ${mid:.2f} | High ${hi:.2f}."
+
+    if barre_low and barre_high:
+        tipo = "OUTSIDE"
+        patron = f"CRT OUTSIDE BAR (barrió ambos extremos de ${lo:.2f}-${hi:.2f})"
+        detalle = "La vela barrió ambos lados del rango CRT: sin sesgo claro."
+    elif barre_low and dentro:
+        sesgo, tipo = "ALCISTA", "SWEEP"
+        patron = f"CRT SWEEP ALCISTA (barrió Low ${lo:.2f} y cerró dentro en ${a_cl:.2f})"
+        detalle = (f"Toma de liquidez bajo CRT Low (${lo:.2f}, mínimo ${a_lo:.2f}) con cierre dentro del rango. "
+                   f"Objetivo CRT High: ${hi:.2f}.")
+    elif barre_high and dentro:
+        sesgo, tipo = "BAJISTA", "SWEEP"
+        patron = f"CRT SWEEP BAJISTA (barrió High ${hi:.2f} y cerró dentro en ${a_cl:.2f})"
+        detalle = (f"Toma de liquidez sobre CRT High (${hi:.2f}, máximo ${a_hi:.2f}) con cierre dentro del rango. "
+                   f"Objetivo CRT Low: ${lo:.2f}.")
+    elif a_cl > hi:
+        sesgo, tipo = "ALCISTA", "EXPANSION"
+        patron = f"CRT EXPANSIÓN ALCISTA (cierre sobre CRT High ${hi:.2f})"
+        detalle = f"Expansión por encima del máximo CRT (${hi:.2f})."
+    elif a_cl < lo:
+        sesgo, tipo = "BAJISTA", "EXPANSION"
+        patron = f"CRT EXPANSIÓN BAJISTA (cierre bajo CRT Low ${lo:.2f})"
+        detalle = f"Expansión por debajo del mínimo CRT (${lo:.2f})."
+    else:
+        pos = (a_cl - lo) / rango * 100.0
+        zona = "Premium (>50%)" if a_cl >= mid else "Discount (<50%)"
+        patron = f"CRT RANGO (zona {zona} • {pos:.0f}%)"
+
+    return {"crt_high": hi, "crt_low": lo, "crt_mid": mid, "sesgo_crt": sesgo,
+            "tipo_crt": tipo, "patron_crt": patron, "detalle_crt": detalle}
+
+
+# ------------------------------------------------------------------- agente
 class AgenteEstructuraMercado:
-    """
-    Agente Cuantitativo e Institucional especializado en Acción del Precio (Price Action),
-    Smart Money Concepts (CHoCH / BOS), Candle Range Theory (CRT - Toma de Liquidez de Vela),
-    Soportes/Resistencias dinámicos y Gestión de Riesgo.
-    """
+    """Analiza estructura SMC + CRT + niveles. Determinístico; la IA es opcional."""
 
-    def __init__(self):
-        self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        self.groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-
-    def _detectar_pivotes(self, df: pd.DataFrame, ventana: int = 5) -> tuple[list[dict], list[dict]]:
-        """Identifica Swing Highs y Swing Lows confirmados usando ventanas locales."""
-        highs = df["High"].values
-        lows = df["Low"].values
-        fechas = [str(idx)[:10] for idx in df.index]
-
-        swing_highs = []
-        swing_lows = []
-
-        for i in range(ventana, len(df) - ventana):
-            rango_h = highs[i - ventana : i + ventana + 1]
-            rango_l = lows[i - ventana : i + ventana + 1]
-
-            if highs[i] == np.max(rango_h):
-                swing_highs.append({"idx": i, "fecha": fechas[i], "precio": float(highs[i])})
-            if lows[i] == np.min(rango_l):
-                swing_lows.append({"idx": i, "fecha": fechas[i], "precio": float(lows[i])})
-
-        return swing_highs, swing_lows
-
-    def _agrupar_niveles_clave(self, pivotes: list[dict], tolerancia_pct: float = 0.015) -> list[dict]:
-        """Agrupa pivotes cercanos en zonas institucionales de soporte/resistencia según toques."""
-        if not pivotes:
-            return []
-        ordenados = sorted(pivotes, key=lambda x: x["precio"])
-        zonas = []
-
-        for p in ordenados:
-            agregado = False
-            for z in zonas:
-                if abs(p["precio"] - z["nivel"]) / z["nivel"] <= tolerancia_pct:
-                    z["precios"].append(p["precio"])
-                    z["nivel"] = float(np.mean(z["precios"]))
-                    z["toques"] += 1
-                    z["ultima_fecha"] = p["fecha"]
-                    agregado = True
-                    break
-            if not agregado:
-                zonas.append({
-                    "nivel": p["precio"],
-                    "precios": [p["precio"]],
-                    "toques": 1,
-                    "ultima_fecha": p["fecha"],
-                })
-
-        return sorted(zonas, key=lambda x: x["toques"], reverse=True)
-
-    def _analizar_crt(self, df_clean: pd.DataFrame) -> dict:
-        """
-        Analiza Candle Range Theory (CRT):
-        - Toma la vela de referencia anterior (vela CRT) y evalúa la vela actual/reciente.
-        - Detecta Toma de Liquidez (Liquidity Sweep / Turtle Soup) cuando el precio barre el High o Low
-          de la vela CRT pero cierra nuevamente dentro del rango de la vela CRT.
-        - Detecta Expansión CRT cuando cierra con cuerpo sólido fuera del rango CRT.
-        """
-        vela_crt = df_clean.iloc[-2]
-        vela_act = df_clean.iloc[-1]
-
-        crt_high = round(float(vela_crt["High"]), 2)
-        crt_low = round(float(vela_crt["Low"]), 2)
-        crt_mid = round((crt_high + crt_low) / 2.0, 2)
-        rango_crt = max(1e-6, crt_high - crt_low)
-
-        act_high = float(vela_act["High"])
-        act_low = float(vela_act["Low"])
-        act_close = float(vela_act["Close"])
-
-        sesgo_crt = "NEUTRAL"
-        patron_crt = f"Dentro de Rango CRT (${crt_low:.2f} - ${crt_high:.2f})"
-        detalle_crt = f"Rango CRT previo: Low ${crt_low:.2f} | 50% Eq. ${crt_mid:.2f} | High ${crt_high:.2f}."
-
-        # 1. Sweep CRT Alcista (Turtle Soup en mínimo de vela CRT)
-        if act_low < crt_low and act_close > crt_low:
-            sesgo_crt = "ALCISTA"
-            patron_crt = f"CRT SWEEP ALCISTA (Barrió Low ${crt_low:.2f} y cerró dentro en ${act_close:.2f})"
-            detalle_crt = (
-                f"Toma de liquidez bajista bajo CRT Low (${crt_low:.2f}, mínimo intradía ${act_low:.2f}) "
-                f"con rechazo y cierre dentro del rango (${act_close:.2f}). Objetivo CRT High: ${crt_high:.2f}."
-            )
-        # 2. Sweep CRT Bajista (Turtle Soup en máximo de vela CRT)
-        elif act_high > crt_high and act_close < crt_high:
-            sesgo_crt = "BAJISTA"
-            patron_crt = f"CRT SWEEP BAJISTA (Barrió High ${crt_high:.2f} y cerró dentro en ${act_close:.2f})"
-            detalle_crt = (
-                f"Toma de liquidez alcista sobre CRT High (${crt_high:.2f}, máximo intradía ${act_high:.2f}) "
-                f"con rechazo y cierre dentro del rango (${act_close:.2f}). Objetivo CRT Low: ${crt_low:.2f}."
-            )
-        # 3. Expansión CRT Alcista (cierre confirmado arriba de CRT High)
-        elif act_close > crt_high:
-            sesgo_crt = "ALCISTA"
-            patron_crt = f"CRT EXPANSIÓN ALCISTA (Cierre sobre CRT High ${crt_high:.2f})"
-            detalle_crt = f"Expansión direccional confirmada por encima del máximo CRT (${crt_high:.2f})."
-        # 4. Expansión CRT Bajista (cierre confirmado debajo de CRT Low)
-        elif act_close < crt_low:
-            sesgo_crt = "BAJISTA"
-            patron_crt = f"CRT EXPANSIÓN BAJISTA (Cierre bajo CRT Low ${crt_low:.2f})"
-            detalle_crt = f"Expansión direccional confirmada por debajo del mínimo CRT (${crt_low:.2f})."
-        else:
-            pos_rel = ((act_close - crt_low) / rango_crt) * 100.0
-            zona_txt = "Zona Premium (>50%)" if act_close >= crt_mid else "Zona Discount (<50%)"
-            patron_crt = f"CRT RANGO ({zona_txt} • {pos_rel:.0f}%)"
-
+    def _respuesta_vacia(self, motivo: str) -> dict:
         return {
-            "crt_high": crt_high,
-            "crt_low": crt_low,
-            "crt_mid": crt_mid,
-            "sesgo_crt": sesgo_crt,
-            "patron_crt": patron_crt,
-            "detalle_crt": detalle_crt,
+            "estado_estructura": "DATOS INSUFICIENTES", "tipo_alerta": "NEUTRAL", "severidad": "INFO",
+            "titular": "Historial corto para análisis estructural", "soporte_clave": 0.0,
+            "resistencia_clave": 0.0, "ruptura_nivel": "Sin ruptura", "volumen_relativo": 1.0,
+            "patron_crt": "N/D", "tipo_crt": "N/D", "crt_low": 0.0, "crt_high": 0.0,
+            "evento_smc": "NINGUNO", "confluencia": False, "confirmado_volumen": False,
+            "vela_en_formacion_descartada": False, "diagnostico_experto": motivo,
         }
 
-    def analizar_estructura(self, ticker: str, df: pd.DataFrame) -> dict:
-        """
-        Analiza cambios de estructura SMC (CHoCH / BOS), Candle Range Theory (CRT)
-        y rupturas de soportes y resistencias con confirmación de volumen.
-        """
-        df_clean = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"]).tail(140).copy()
-        if len(df_clean) < 35:
-            return {
-                "estado_estructura": "DATOS INSUFICIENTES",
-                "tipo_alerta": "NEUTRAL",
-                "severidad": "INFO",
-                "titular": "Historial corto para análisis estructural",
-                "soporte_clave": 0.0,
-                "resistencia_clave": 0.0,
-                "ruptura_nivel": "Sin ruptura",
-                "volumen_relativo": 1.0,
-                "patron_crt": "N/D",
-                "crt_low": 0.0,
-                "crt_high": 0.0,
-                "diagnostico_experto": "Se requieren al menos 35 velas para trazar pivotes institucionales.",
-            }
+    def calcular_senal(self, df: pd.DataFrame, ticker: str = "", solo_velas_cerradas: bool = True) -> dict:
+        """Núcleo sin red ni IA. Usa SOLO datos hasta la última fila (sin mirar el futuro)."""
+        d = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"]).copy()
+        descartada = False
+        if solo_velas_cerradas and len(d) > 1 and hay_vela_en_formacion(d):
+            d = d.iloc[:-1]
+            descartada = True
+        d = d.tail(140)
+        if len(d) < MIN_VELAS:
+            r = self._respuesta_vacia("Se requieren al menos 35 velas para trazar pivotes.")
+            r["vela_en_formacion_descartada"] = descartada
+            return r
 
-        precio_act = float(df_clean["Close"].iloc[-1])
-        precio_prev = float(df_clean["Close"].iloc[-2])
-        vol_act = float(df_clean["Volume"].iloc[-1])
-        vol_prom20 = float(df_clean["Volume"].rolling(20).mean().iloc[-1])
-        vol_rel = round(vol_act / vol_prom20, 2) if vol_prom20 > 0 else 1.0
+        closes = d["Close"].values.astype(float)
+        precio, prev = float(closes[-1]), float(closes[-2])
 
-        # 1. Análisis CRT (Candle Range Theory)
-        info_crt = self._analizar_crt(df_clean)
+        # Volumen relativo: vela actual vs promedio de las 20 previas (sin incluirla)
+        vol_prom = float(d["Volume"].iloc[-21:-1].mean())
+        vol_rel = round(float(d["Volume"].iloc[-1]) / vol_prom, 2) if vol_prom > 0 else 1.0
+        confirma_vol = vol_rel >= UMBRAL_VOL_CONFIRMA
 
-        # 2. Pivotes Institucionales SMC
-        swing_highs, swing_lows = self._detectar_pivotes(df_clean, ventana=4)
-        zonas_res = self._agrupar_niveles_clave([h for h in swing_highs if h["precio"] >= precio_act * 0.97])
-        zonas_sup = self._agrupar_niveles_clave([l for l in swing_lows if l["precio"] <= precio_act * 1.03])
+        crt = analizar_crt(d)
+        sh, sl = detectar_pivotes(d)
 
-        resistencia_clave = round(zonas_res[0]["nivel"], 2) if zonas_res else round(float(df_clean["High"].tail(30).max()), 2)
-        soporte_clave = round(zonas_sup[0]["nivel"], 2) if zonas_sup else round(float(df_clean["Low"].tail(30).min()), 2)
+        tol = float(np.clip(0.6 * _atr(d) / precio, 0.007, 0.03))
+        zonas_res = agrupar_niveles(sh, tol)
+        zonas_sup = agrupar_niveles(sl, tol)
+        resistencia = _nivel_cercano(zonas_res, precio, arriba=True)
+        soporte = _nivel_cercano(zonas_sup, precio, arriba=False)
+        resistencia = round(resistencia if resistencia else float(d["High"].tail(30).max()), 2)
+        soporte = round(soporte if soporte else float(d["Low"].tail(30).min()), 2)
 
-        estado_estructura = "CONSOLIDACIÓN / RANGO"
-        tipo_alerta = "NEUTRAL"
-        severidad = "INFO"
-        titular = f"{ticker}: Estructura lateral entre soporte ${soporte_clave} y resistencia ${resistencia_clave} | {info_crt['patron_crt']}"
+        # ---- Estructura SMC -------------------------------------------------
+        estado, evento, alerta, sev = "CONSOLIDACIÓN / RANGO", "NINGUNO", "NEUTRAL", "INFO"
+        titular = (f"{ticker}: estructura lateral entre soporte ${soporte} y resistencia ${resistencia} "
+                   f"| {crt['patron_crt']}").strip()
 
-        if len(swing_highs) >= 2 and len(swing_lows) >= 2:
-            sh1, sh2 = swing_highs[-2]["precio"], swing_highs[-1]["precio"]
-            sl1, sl2 = swing_lows[-2]["precio"], swing_lows[-1]["precio"]
+        def rompio_arriba(nivel: float) -> bool:
+            ventana = closes[-(PERSISTENCIA_RUPTURA + 1):-1]
+            return precio > nivel and bool(np.any(ventana <= nivel))
 
-            # Cambio de estructura Bajista -> Alcista (CHoCH Alcista)
-            if sh2 < sh1 and precio_act > sh2 and precio_prev <= sh2 * 1.005:
-                estado_estructura = "CHoCH ALCISTA (FIN DE BAJADA)"
-                tipo_alerta = "ALCISTA"
-                severidad = "ALTA"
-                titular = f"🔄 CHoCH ALCISTA ({ticker}): Ruptura del último máximo descendente (${sh2:.2f}) | {info_crt['patron_crt']}"
-            elif sh2 < sh1 and sl2 > sl1 and precio_act > sl2:
-                estado_estructura = "TRANSICIÓN ALCISTA (HIGHER LOW)"
-                tipo_alerta = "ALCISTA"
-                severidad = "MEDIA"
-                titular = f"📈 TRANSICIÓN ALCISTA ({ticker}): Mínimo ascendente en ${sl2:.2f} | {info_crt['patron_crt']}"
+        def rompio_abajo(nivel: float) -> bool:
+            ventana = closes[-(PERSISTENCIA_RUPTURA + 1):-1]
+            return precio < nivel and bool(np.any(ventana >= nivel))
 
-            # Cambio de estructura Alcista -> Bajista (CHoCH Bajista)
-            elif sl2 > sl1 and precio_act < sl2 and precio_prev >= sl2 * 0.995:
-                estado_estructura = "CHoCH BAJISTA (FIN DE SUBIDA)"
-                tipo_alerta = "BAJISTA"
-                severidad = "ALTA"
-                titular = f"🔄 CHoCH BAJISTA ({ticker}): Pérdida del último mínimo ascendente (${sl2:.2f}) | {info_crt['patron_crt']}"
-            elif sl2 > sl1 and sh2 < sh1 and precio_act < sh2:
-                estado_estructura = "TRANSICIÓN BAJISTA (LOWER HIGH)"
-                tipo_alerta = "BAJISTA"
-                severidad = "MEDIA"
-                titular = f"📉 TRANSICIÓN BAJISTA ({ticker}): Máximo descendente en ${sh2:.2f} | {info_crt['patron_crt']}"
+        if len(sh) >= 2 and len(sl) >= 2:
+            sh1, sh2 = sh[-2]["precio"], sh[-1]["precio"]
+            sl1, sl2 = sl[-2]["precio"], sl[-1]["precio"]
+            bajista = sh2 < sh1 and sl2 < sl1       # LH + LL
+            alcista = sh2 > sh1 and sl2 > sl1       # HH + HL
 
-            # Continuación de tendencia (BOS)
-            elif sh2 > sh1 and sl2 > sl1:
-                estado_estructura = "TENDENCIA ALCISTA (HH + HL)"
-                if precio_act > sh2:
-                    tipo_alerta = "ALCISTA"
-                    severidad = "MEDIA"
-                    titular = f"🚀 BOS ALCISTA ({ticker}): Ruptura al alza de máximo previo (${sh2:.2f}) | {info_crt['patron_crt']}"
-            elif sh2 < sh1 and sl2 < sl1:
-                estado_estructura = "TENDENCIA BAJISTA (LH + LL)"
-                if precio_act < sl2:
-                    tipo_alerta = "BAJISTA"
-                    severidad = "MEDIA"
-                    titular = f"🔻 BOS BAJISTA ({ticker}): Ruptura a la baja de mínimo previo (${sl2:.2f}) | {info_crt['patron_crt']}"
+            if bajista and rompio_arriba(sh2):
+                estado, evento, alerta, sev = "CHoCH ALCISTA (FIN DE BAJADA)", "CHOCH_ALCISTA", "ALCISTA", "ALTA"
+                titular = f"🔄 CHoCH ALCISTA ({ticker}): ruptura del último máximo descendente (${sh2:.2f}) | {crt['patron_crt']}"
+            elif alcista and rompio_abajo(sl2):
+                estado, evento, alerta, sev = "CHoCH BAJISTA (FIN DE SUBIDA)", "CHOCH_BAJISTA", "BAJISTA", "ALTA"
+                titular = f"🔄 CHoCH BAJISTA ({ticker}): pérdida del último mínimo ascendente (${sl2:.2f}) | {crt['patron_crt']}"
+            elif alcista:
+                estado = "TENDENCIA ALCISTA (HH + HL)"
+                if rompio_arriba(sh2):
+                    evento, alerta, sev = "BOS_ALCISTA", "ALCISTA", "MEDIA"
+                    titular = f"🚀 BOS ALCISTA ({ticker}): ruptura de máximo previo (${sh2:.2f}) | {crt['patron_crt']}"
+            elif bajista:
+                estado = "TENDENCIA BAJISTA (LH + LL)"
+                if rompio_abajo(sl2):
+                    evento, alerta, sev = "BOS_BAJISTA", "BAJISTA", "MEDIA"
+                    titular = f"🔻 BOS BAJISTA ({ticker}): ruptura de mínimo previo (${sl2:.2f}) | {crt['patron_crt']}"
+            elif sh2 < sh1 and sl2 > sl1:
+                estado = "COMPRESIÓN (máximos menores, mínimos mayores)"
+            else:
+                estado = "EXPANSIÓN LATERAL (máximos mayores, mínimos menores)"
 
-        # Evaluar Ruptura de Soporte/Resistencia + Confluencia CRT
-        ruptura_nivel = f"Rango clave | {info_crt['patron_crt']}"
-        if precio_prev <= resistencia_clave and precio_act > resistencia_clave:
-            ruptura_nivel = f"RUPTURA RESISTENCIA (${resistencia_clave:.2f}) + {info_crt['patron_crt']} • Vol: {vol_rel}x"
-            if severidad == "INFO":
-                tipo_alerta = "ALCISTA"
-                severidad = "ALTA"
-                titular = f"💥 RUPTURA DE RESISTENCIA ({ticker}): Supera techo de ${resistencia_clave:.2f} con {info_crt['patron_crt']} (Vol {vol_rel}x)."
-        elif precio_prev >= soporte_clave and precio_act < soporte_clave:
-            ruptura_nivel = f"RUPTURA SOPORTE (${soporte_clave:.2f}) + {info_crt['patron_crt']} • Vol: {vol_rel}x"
-            if severidad == "INFO":
-                tipo_alerta = "BAJISTA"
-                severidad = "ALTA"
-                titular = f"💥 RUPTURA DE SOPORTE ({ticker}): Pierde piso de ${soporte_clave:.2f} con {info_crt['patron_crt']} (Vol {vol_rel}x)."
-        elif "SWEEP" in info_crt["patron_crt"] and severidad == "INFO":
-            tipo_alerta = info_crt["sesgo_crt"]
-            severidad = "MEDIA"
-            titular = f"🕯️ {info_crt['patron_crt']} en {ticker} (Soporte ${soporte_clave:.2f} / Resist. ${resistencia_clave:.2f})."
+        # ---- Ruptura de soporte/resistencia (con persistencia) --------------
+        ruptura = f"Rango clave | {crt['patron_crt']}"
+        if rompio_arriba(resistencia):
+            ruptura = f"RUPTURA RESISTENCIA (${resistencia:.2f}) • Vol {vol_rel}x"
+            if sev == "INFO":
+                alerta, sev, evento = "ALCISTA", "ALTA" if confirma_vol else "MEDIA", "RUPTURA_RESISTENCIA"
+                titular = f"💥 RUPTURA DE RESISTENCIA ({ticker}): supera ${resistencia:.2f} (Vol {vol_rel}x) | {crt['patron_crt']}"
+        elif rompio_abajo(soporte):
+            ruptura = f"RUPTURA SOPORTE (${soporte:.2f}) • Vol {vol_rel}x"
+            if sev == "INFO":
+                alerta, sev, evento = "BAJISTA", "ALTA" if confirma_vol else "MEDIA", "RUPTURA_SOPORTE"
+                titular = f"💥 RUPTURA DE SOPORTE ({ticker}): pierde ${soporte:.2f} (Vol {vol_rel}x) | {crt['patron_crt']}"
+        elif crt["tipo_crt"] == "SWEEP" and sev == "INFO":
+            alerta, sev, evento = crt["sesgo_crt"], "MEDIA", "CRT_SWEEP"
+            titular = f"🕯️ {crt['patron_crt']} en {ticker} (soporte ${soporte} / resistencia ${resistencia})"
         else:
-            dist_r = ((resistencia_clave - precio_act) / precio_act) * 100
-            dist_s = ((precio_act - soporte_clave) / precio_act) * 100
+            dist_r = (resistencia - precio) / precio * 100
+            dist_s = (precio - soporte) / precio * 100
             if 0 <= dist_r <= 1.5:
-                ruptura_nivel = f"Testeando Resistencia ${resistencia_clave:.2f} (a {dist_r:.1f}%) | {info_crt['patron_crt']}"
+                ruptura = f"Testeando resistencia ${resistencia:.2f} (a {dist_r:.1f}%) | {crt['patron_crt']}"
             elif 0 <= dist_s <= 1.5:
-                ruptura_nivel = f"Testeando Soporte ${soporte_clave:.2f} (a {dist_s:.1f}%) | {info_crt['patron_crt']}"
+                ruptura = f"Testeando soporte ${soporte:.2f} (a {dist_s:.1f}%) | {crt['patron_crt']}"
 
-        # Potenciar alerta si hay doble confirmación SMC + CRT en la misma dirección
-        if tipo_alerta != "NEUTRAL" and tipo_alerta == info_crt["sesgo_crt"]:
-            titular = f"🔥 CONFLUENCIA SMC + CRT ({tipo_alerta}): " + titular.replace("🔥 CONFLUENCIA SMC + CRT: ", "")
-
-        diagnostico = self._generar_lectura_institucional(
-            ticker=ticker,
-            precio=precio_act,
-            estado=estado_estructura,
-            ruptura=ruptura_nivel,
-            soporte=soporte_clave,
-            resistencia=resistencia_clave,
-            vol_rel=vol_rel,
-            info_crt=info_crt,
-        )
+        # ---- Confluencia: dos fuentes DISTINTAS en la misma dirección --------
+        # (evento estructural SMC/ruptura de nivel) + (CRT SWEEP, no expansión: la expansión es
+        #  prácticamente la misma ruptura vista dos veces).
+        smc_dir = alerta if evento in {"CHOCH_ALCISTA", "CHOCH_BAJISTA", "BOS_ALCISTA", "BOS_BAJISTA",
+                                       "RUPTURA_RESISTENCIA", "RUPTURA_SOPORTE"} else "NEUTRAL"
+        confluencia = smc_dir != "NEUTRAL" and crt["tipo_crt"] == "SWEEP" and smc_dir == crt["sesgo_crt"]
+        if confluencia:
+            titular = f"🔥 CONFLUENCIA SMC + CRT ({alerta}): " + titular
 
         return {
-            "estado_estructura": estado_estructura,
-            "tipo_alerta": tipo_alerta,
-            "severidad": severidad,
-            "titular": titular,
-            "soporte_clave": soporte_clave,
-            "resistencia_clave": resistencia_clave,
-            "ruptura_nivel": ruptura_nivel,
-            "volumen_relativo": vol_rel,
-            "patron_crt": info_crt["patron_crt"],
-            "crt_low": info_crt["crt_low"],
-            "crt_high": info_crt["crt_high"],
-            "diagnostico_experto": diagnostico,
+            "estado_estructura": estado, "tipo_alerta": alerta, "severidad": sev, "titular": titular,
+            "soporte_clave": soporte, "resistencia_clave": resistencia, "ruptura_nivel": ruptura,
+            "volumen_relativo": vol_rel, "patron_crt": crt["patron_crt"], "tipo_crt": crt["tipo_crt"],
+            "sesgo_crt": crt["sesgo_crt"], "crt_low": crt["crt_low"], "crt_high": crt["crt_high"],
+            "detalle_crt": crt["detalle_crt"], "evento_smc": evento, "confluencia": confluencia,
+            "confirmado_volumen": confirma_vol, "vela_en_formacion_descartada": descartada,
+            "precio_referencia": round(precio, 2),
         }
 
-    def _generar_lectura_institucional(
-        self,
-        ticker: str,
-        precio: float,
-        estado: str,
-        ruptura: str,
-        soporte: float,
-        resistencia: float,
-        vol_rel: float,
-        info_crt: dict,
-    ) -> str:
-        """Combina lectura SMC + Candle Range Theory (CRT) mediante IA o reglas determinísticas."""
-        respaldo = (
-            f"SMC: {estado} (Soporte ${soporte:.2f} | Resistencia ${resistencia:.2f}). "
-            f"CRT: {info_crt['detalle_crt']} "
-            f"{'Volumen institucional de ' + str(vol_rel) + 'x respalda el movimiento.' if vol_rel >= 1.2 else 'Volumen moderado (' + str(vol_rel) + 'x).'}"
-        )
+    def analizar_estructura(self, ticker: str, df: pd.DataFrame, usar_ia: bool = False,
+                            solo_velas_cerradas: bool = True) -> dict:
+        """Señal determinística + diagnóstico (texto por reglas; IA solo si usar_ia=True)."""
+        r = self.calcular_senal(df, ticker, solo_velas_cerradas)
+        if r["estado_estructura"] == "DATOS INSUFICIENTES":
+            return r
+        r["diagnostico_experto"] = self._lectura(ticker, r, usar_ia)
+        return r
 
-        prompt = (
-            f"Eres un trader institucional experto en Smart Money Concepts (SMC) y Candle Range Theory (CRT). "
-            f"Analiza en máximo 2 oraciones directas en español qué implica esta confluencia para operar opciones en {ticker} (${precio:.2f}): "
-            f"SMC={estado}, CRT={info_crt['patron_crt']} (Rango CRT ${info_crt['crt_low']:.2f}-${info_crt['crt_high']:.2f}), "
-            f"Soporte=${soporte:.2f}, Resistencia=${resistencia:.2f}, Volumen={vol_rel}x. "
-            f"Indica claramente si favorece CALL, PUT o esperar confirmación."
-        )
+    # ------------------------------------------------------------- redacción
+    @staticmethod
+    def _lectura_reglas(r: dict) -> str:
+        vol = (f"Volumen de {r['volumen_relativo']}x respalda el movimiento."
+               if r["confirmado_volumen"] else f"Volumen moderado ({r['volumen_relativo']}x).")
+        conf = " Confluencia SMC + CRT en la misma dirección." if r["confluencia"] else ""
+        nota = " (vela del día en formación descartada)." if r["vela_en_formacion_descartada"] else "."
+        return (f"SMC: {r['estado_estructura']} (soporte ${r['soporte_clave']:.2f} | "
+                f"resistencia ${r['resistencia_clave']:.2f}). CRT: {r['detalle_crt']} {vol}{conf}{nota}")
 
-        if self.groq_key:
-            try:
-                url = "https://api.groq.com/openai/v1/chat/completions"
-                payload = json.dumps({
-                    "model": "llama-3.3-70b-versatile",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                    "max_tokens": 150,
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    url,
-                    data=payload,
-                    headers={
-                        "Authorization": f"Bearer {self.groq_key}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "OptionBotPro",
-                    },
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    return data["choices"][0]["message"]["content"].strip()
-            except Exception:
-                pass
-
-        return respaldo
+    def _lectura(self, ticker: str, r: dict, usar_ia: bool) -> str:
+        base = self._lectura_reglas(r)
+        if not usar_ia:
+            return base
+        try:
+            from ai_brain import CerebroFinanciero  # import perezoso: el backtest no lo necesita
+            prompt = (
+                f"Eres un analista técnico. En máximo 2 oraciones en español, describe qué implica esta lectura "
+                f"para {ticker} (${r['precio_referencia']}): {base} "
+                "Describe el escenario y el nivel de invalidación; no des órdenes de compra o venta."
+            )
+            return CerebroFinanciero().filtrar_rapido(prompt, json_mode=False).strip() or base
+        except Exception:
+            return base
 
 
-def calcular_tamano_posicion(capital_cuenta: float, riesgo_pct: float, costo_contrato_usd: float, stop_loss_prima_pct: float = 50.0) -> dict:
+# ---------------------------------------------------------- gestión de riesgo
+def calcular_tamano_posicion(
+    capital_cuenta: float,
+    riesgo_pct: float,
+    costo_contrato_usd: float,
+    stop_loss_prima_pct: float = 50.0,
+    max_inversion_pct_capital: float = 25.0,
+) -> dict:
     """
-    Calcula cuántos contratos comprar sin arriesgar más del % de capital definido.
+    Cuántos contratos comprar sin exceder el riesgo definido NI la exposición máxima.
+    - contratos_sugeridos: según el stop sobre la prima (puede fallar por gaps/iliquidez).
+    - contratos_peor_caso: si la prima se va a cero (pérdida del 100%).
     """
-    riesgo_max_usd = capital_cuenta * (riesgo_pct / 100.0)
-    perdida_por_contrato = max(1.0, costo_contrato_usd * (stop_loss_prima_pct / 100.0))
-    contratos_sugeridos = int(riesgo_max_usd // perdida_por_contrato)
-    inversion_total = contratos_sugeridos * costo_contrato_usd
-    riesgo_real_usd = contratos_sugeridos * perdida_por_contrato
+    if capital_cuenta <= 0 or costo_contrato_usd <= 0:
+        return {"riesgo_max_usd": 0.0, "perdida_por_contrato": 0.0, "contratos_sugeridos": 0,
+                "contratos_peor_caso": 0, "inversion_total": 0.0, "riesgo_real_usd": 0.0,
+                "perdida_maxima_usd": 0.0, "mensaje": "Capital o costo de contrato inválido."}
+
+    stop = min(max(stop_loss_prima_pct, 1.0), 100.0)
+    riesgo_max = capital_cuenta * (riesgo_pct / 100.0)
+    perdida_stop = costo_contrato_usd * (stop / 100.0)
+    tope_exposicion = capital_cuenta * (max_inversion_pct_capital / 100.0)
+
+    por_stop = int(riesgo_max // max(perdida_stop, 0.01))
+    por_exposicion = int(tope_exposicion // costo_contrato_usd)
+    contratos = max(0, min(por_stop, por_exposicion))
+    peor_caso = int(riesgo_max // costo_contrato_usd)
+
+    mensaje = ""
+    if contratos == 0:
+        if por_exposicion == 0:
+            mensaje = (f"Un contrato (${costo_contrato_usd:,.0f}) supera la exposición máxima "
+                       f"({max_inversion_pct_capital:.0f}% del capital = ${tope_exposicion:,.0f}).")
+        else:
+            mensaje = (f"Con riesgo de ${riesgo_max:,.0f} y stop del {stop:.0f}%, un contrato arriesga "
+                       f"${perdida_stop:,.0f}: no cabe. Busca una prima menor o ajusta el riesgo.")
+    elif contratos > peor_caso:
+        mensaje = (f"Si la prima se va a cero perderías ${contratos * costo_contrato_usd:,.0f}, más que "
+                   f"tu riesgo definido (${riesgo_max:,.0f}). El stop no está garantizado (gaps, spreads).")
 
     return {
-        "riesgo_max_usd": round(riesgo_max_usd, 2),
-        "perdida_por_contrato": round(perdida_por_contrato, 2),
-        "contratos_sugeridos": contratos_sugeridos,
-        "inversion_total": round(inversion_total, 2),
-        "riesgo_real_usd": round(riesgo_real_usd, 2),
+        "riesgo_max_usd": round(riesgo_max, 2),
+        "perdida_por_contrato": round(perdida_stop, 2),
+        "contratos_sugeridos": contratos,
+        "contratos_peor_caso": peor_caso,
+        "inversion_total": round(contratos * costo_contrato_usd, 2),
+        "riesgo_real_usd": round(contratos * perdida_stop, 2),
+        "perdida_maxima_usd": round(contratos * costo_contrato_usd, 2),
+        "mensaje": mensaje,
     }
