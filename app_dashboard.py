@@ -23,6 +23,7 @@ from selector_opciones import (
 )
 from modelo_probabilidad import entrenar_y_predecir
 from vista_backtest import renderizar_pestana_backtest
+from vista_glosario import renderizar_pestana_glosario
 from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 
 
@@ -1282,13 +1283,14 @@ if bot_activo:
 # ==============================================================================
 # 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
 # ==============================================================================
-t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest = st.tabs([
+t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest, t_glosario = st.tabs([
     "📊 TradingView & Técnico",
     "🧠 Agente IA",
     "🎯 Payoff & Campana IA",
     "📈 Cadena Opciones (CALL / PUT)",
     f"🏢 Informe Fundamental ({ticker})",
     "🧪 Backtest",
+    "📖 Glosario",
 ])
 
 # --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
@@ -1750,6 +1752,10 @@ with t_reporte:
 # --- TAB 6: BACKTEST ---
 with t_backtest:
     renderizar_pestana_backtest(ticker)
+
+# --- TAB 7: GLOSARIO ---
+with t_glosario:
+    renderizar_pestana_glosario()
 
 # Auto-refresco cada 30 segundos si el modo "En Vivo (30s)" está activado
 if auto_vivo:
