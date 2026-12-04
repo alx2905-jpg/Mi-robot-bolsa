@@ -179,7 +179,7 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
             st.markdown("**Titulares recientes procesados:**")
             for t in resultado["titulares"]:
                 st.caption(f"• {t}")
-        st.caption("Fuentes consultadas: Yahoo Finance, SEC (EDGAR), Investing.com (EN/ES), Bloomberg Línea, "
+        st.caption("Fuentes consultadas: Yahoo Finance, Investing.com (EN/ES), Bloomberg Línea, "
                    "TradingView, NYSE, Reuters, CNBC y Google News. Las que no respondan simplemente no aparecen.")
 
     calendario = resultado.get("calendario") or []

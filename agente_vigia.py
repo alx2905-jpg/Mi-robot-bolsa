@@ -42,7 +42,7 @@ CALENDARIO_URLS = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
     "https://nfs.faireconomy.media/ff_calendar_nextweek.json",
 ]
-SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "OptionBotPro/1.0 (configura-tu-correo@ejemplo.com)")
+SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "").strip()   # vacío = la SEC queda desactivada (opcional)
 
 
 def _http_get(url: str, timeout: int = 7, user_agent: str = "Mozilla/5.0") -> bytes:
@@ -108,7 +108,9 @@ class AgenteVigíaComparador:
         return out
 
     def _filings_sec(self, ticker: str) -> list[dict]:
-        """Últimos reportes oficiales (8-K, 10-Q, 6-K, 20-F...) desde el feed Atom de EDGAR."""
+        """Últimos reportes oficiales (8-K, 10-Q, 6-K, 20-F...) desde el feed Atom de EDGAR. Solo si SEC_USER_AGENT está definido."""
+        if not SEC_USER_AGENT:
+            return []
         try:
             url = (f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={urllib.parse.quote(ticker)}"
                    "&type=&dateb=&owner=include&count=8&output=atom")
@@ -131,10 +133,9 @@ class AgenteVigíaComparador:
         nombre = self._nombre_empresa(ticker)
         base = f'("{nombre}" OR {ticker})' if nombre else f"{ticker} stock"
 
-        tareas = {
-            "Yahoo Finance": lambda: self._noticias_yahoo(ticker),
-            "SEC (EDGAR)": lambda: self._filings_sec(ticker),
-        }
+        tareas = {"Yahoo Finance": lambda: self._noticias_yahoo(ticker)}
+        if SEC_USER_AGENT:
+            tareas["SEC (EDGAR)"] = lambda: self._filings_sec(ticker)
         for nombre_f, dominio, idioma in FUENTES_WEB:
             tareas[nombre_f] = (lambda d=dominio, i=idioma: self._leer_google_news_rss(
                 f"{base} site:{d} when:{DIAS_NOTICIAS}d", MAX_POR_FUENTE + 2, i))
@@ -251,7 +252,7 @@ class AgenteVigíaComparador:
             f"Eres el Agente Vigía de un fondo cuantitativo. Analiza estos titulares junto con los datos de hoy:\n"
             f"- Precio {ticker}: ${macro['precio_actual']} ({macro['variacion_1d_%']}%)\n"
             f"- SPY: {macro['spy_var_1d_%']}% | VIX: {macro['vix_actual']} | Bono 10Y: {macro['bono_10y_%']}%\n\n"
-            "Titulares (de varias fuentes: Yahoo, Investing, Bloomberg Línea, TradingView, NYSE, SEC, Reuters, CNBC):\n"
+            "Titulares (de varias fuentes: Yahoo, Investing, Bloomberg Línea, TradingView, NYSE, Reuters, CNBC):\n"
             + "\n".join("- " + t for t in titulares) + "\n\n"
             "Agenda económica próxima (calendario):\n" + agenda + "\n\n"
             "Cruza los titulares con la agenda: indica si algún evento próximo puede cambiar el panorama. "
