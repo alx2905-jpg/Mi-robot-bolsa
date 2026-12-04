@@ -12,13 +12,8 @@ def obtener_memoria_historica_cacheada(ticker: str, anos: int = 12) -> list[dict
     Guarda en caché por 24 horas la excavación histórica del ticker para que las
     consultas posteriores sean instantáneas y ahorren cuota de API.
     """
-    arqueologo = AgenteArqueologo()
-    df_choques, datos_completos = arqueologo.escanear_choques_historicos(ticker=ticker, anos=anos, top_n=8)
-    return arqueologo.enriquecer_eventos_con_ia(
-        ticker=ticker,
-        df_choques=df_choques,
-        datos_completos=datos_completos
-    )
+    # Usa además la caché en disco (7 días) del Arqueólogo
+    return AgenteArqueologo().obtener_base_historica(ticker, anos, 8)
 
 
 def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, analogos: list[dict]) -> go.Figure:
@@ -43,7 +38,7 @@ def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, ana
             y=precios_proy,
             mode="lines",
             line=dict(color=colores[idx % len(colores)], width=1.6, dash="dot"),
-            name=f"{an['fecha']} ({an['similitud_%']}% sim.)"
+            name=f"{an['fecha']} (#{an.get('ranking_similitud', idx + 1)} en similitud)"
         ))
 
     # Calcular la ruta consenso (promedio de los análogos)
@@ -57,7 +52,7 @@ def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, ana
             mode="lines+markers",
             line=dict(color="#00e89a", width=3.5),
             marker=dict(size=4),
-            name=f"Ruta Consenso IA (${ruta_consenso[-1]:.2f} a 30D)"
+            name=f"Promedio de análogos (${ruta_consenso[-1]:.2f} a 30D)"
         ))
 
     fig.add_hline(
@@ -84,7 +79,7 @@ def dibujar_grafico_trayectorias_analogas(ticker: str, precio_actual: float, ana
 def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
     """
     Renderiza el panel completo del Sistema Multi-Agente dentro de Streamlit y sincroniza
-    sus conclusiones con st.session_state para Monte Carlo y Selección de Opciones.
+    sus conclusiones con st.session_state para el resto de la app.
     """
     st.markdown("## 🧠 Centro de Inteligencia Multi-Agente: Análogos Históricos")
     st.caption(
@@ -176,12 +171,16 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
     st.divider()
 
     # BLOQUE 2: Probabilidades Empíricas
-    st.subheader("📊 Proyección Probabilística (Basada en los 4 Análogos Más Cercanos)")
+    st.subheader("📊 Qué pasó en los análogos más cercanos")
+    st.warning(
+        f"Solo {probs.get('n_analogos', len(analogos))} eventos: sirve como contexto histórico, "
+        "NO como probabilidad real (con 4 casos los porcentajes solo pueden ser 0/25/50/75/100%)."
+    )
     p1, p2, p3, p4 = st.columns(4)
-    p1.metric("Prob. Subida (5 Días)", f"{probs['prob_subida_5d']}%")
-    p2.metric("Prob. Subida (15 Días)", f"{probs['prob_subida_15d']}%", f"Retorno prom: {probs['retorno_esp_15d']}%")
-    p3.metric("Prob. Subida (30 Días)", f"{probs['prob_subida_30d']}%", f"Retorno prom: {probs['retorno_esp_30d']}%")
-    p4.metric("Similitud Máxima", f"{analogos[0]['similitud_%']}%", f"Ref: {analogos[0]['fecha']}")
+    p1.metric("Análogos que subieron a 5D", f"{probs['prob_subida_5d']}%")
+    p2.metric("Análogos que subieron a 15D", f"{probs['prob_subida_15d']}%", f"Retorno prom: {probs['retorno_esp_15d']}%")
+    p3.metric("Análogos que subieron a 30D", f"{probs['prob_subida_30d']}%", f"Retorno prom: {probs['retorno_esp_30d']}%")
+    p4.metric("Análogo más cercano", analogos[0]["fecha"], f"coseno {analogos[0]['similitud_cruda']:.2f}")
 
     # BLOQUE 3: Gráfico de Trayectorias Análogas Superpuestas
     fig_trayectorias = dibujar_grafico_trayectorias_analogas(ticker, macro["precio_actual"], analogos)
@@ -196,11 +195,11 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
     # BLOQUE 5: Tabla Comparativa de Eventos Históricos Similares
     st.subheader("🏛️ Evidencia Histórica: Eventos Similares Detectados por el Agente Arqueólogo")
     df_tabla = pd.DataFrame(analogos)[[
-        "fecha", "similitud_%", "categoria", "retorno_dia_%",
+        "fecha", "ranking_similitud", "categoria", "retorno_dia_%",
         "post_5d_%", "post_15d_%", "post_30d_%", "vix", "catalizador"
     ]]
     df_tabla.columns = [
-        "Fecha", "Similitud %", "Categoría", "Choque Día %",
+        "Fecha", "Rango similitud", "Categoría", "Choque Día %",
         "Post 5D %", "Post 15D %", "Post 30D %", "VIX", "Catalizador Histórico"
     ]
     st.dataframe(df_tabla, use_container_width=True, hide_index=True)
