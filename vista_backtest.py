@@ -70,6 +70,7 @@ def _correr(ticker: str, anos: int, costo_bps: float, con_modelo: bool):
 
 def renderizar_pestana_backtest(ticker_default: str = "NU"):
     st.markdown("## 🧪 Backtest de señales")
+    st.caption("Módulo vista_backtest · versión 2 (con gráficos)")
     st.caption(
         "Prueba con historia real si las señales (CHoCH, BOS, rupturas, CRT) habrían superado al azar. "
         "Entra a la apertura del día siguiente, descuenta costos y compara con la línea base."
