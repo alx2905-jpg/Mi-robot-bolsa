@@ -1,8 +1,61 @@
 """Pestaña de Backtest para Streamlit (se usa desde iPad/móvil: todo corre en la nube, sin terminal)."""
+import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 import backtest as bt
+
+
+COLOR_VEREDICTO = {"ventaja": "#00e89a", "peor que la base": "#ff4d6d",
+                   "no distinguible de azar": "#8aa0bd", "insuficiente (n<30)": "#4a5a70"}
+
+
+def _layout(fig, titulo, alto):
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220",
+                      title=titulo, height=alto, margin=dict(l=10, r=10, t=50, b=10),
+                      legend=dict(orientation="h", y=-0.2))
+    return fig
+
+
+def grafico_barras(res: pd.DataFrame, h: int) -> go.Figure:
+    """Retorno medio de cada señal vs. su línea base, con n y veredicto. Una barra por señal."""
+    d = res[res["horizonte"] == h].sort_values("ret_medio")
+    etiquetas = [f"{g}<br><sup>n={n} · acierto {a*100:.0f}%</sup>" for g, n, a in zip(d["grupo"], d["n"], d["acierto"])]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        y=etiquetas, x=d["ret_medio"] * 100, orientation="h", name="Retorno medio de la señal",
+        marker_color=[COLOR_VEREDICTO.get(v, "#8aa0bd") for v in d["veredicto"]],
+        text=[f"{v*100:+.2f}%" for v in d["ret_medio"]], textposition="outside", cliponaxis=False,
+        hovertext=d["veredicto"], hoverinfo="text+x",
+    ))
+    fig.add_trace(go.Scatter(
+        y=etiquetas, x=d["ret_base"] * 100, mode="markers", name="Línea base (azar)",
+        marker=dict(symbol="diamond", size=11, color="#ffd23f", line=dict(color="#000", width=1)),
+    ))
+    fig.add_vline(x=0, line_color="#3a5570")
+    fig.update_xaxes(title="Retorno por operación (%)", gridcolor="#162236", ticksuffix="%")
+    _layout(fig, f"Retorno por señal vs. azar · horizonte {h}d (color = veredicto)", max(360, 62 * len(d) + 150))
+    fig.update_layout(margin=dict(l=10, r=70, t=50, b=70))
+    return fig
+
+
+def grafico_mapa(res: pd.DataFrame) -> go.Figure:
+    """Mapa señal x horizonte con el exceso sobre la base; las celdas con n<30 se atenúan."""
+    z = res.pivot(index="grupo", columns="horizonte", values="exceso") * 100
+    n = res.pivot(index="grupo", columns="horizonte", values="n").reindex(index=z.index, columns=z.columns)
+    t = res.pivot(index="grupo", columns="horizonte", values="t_vs_base").reindex(index=z.index, columns=z.columns)
+    texto = [[("" if np.isnan(z.iat[i, j]) else f"{z.iat[i, j]:+.2f}%\nn={int(n.iat[i, j])}")
+              for j in range(z.shape[1])] for i in range(z.shape[0])]
+    lim = float(np.nanmax(np.abs(z.values))) or 1.0
+    fig = go.Figure(go.Heatmap(
+        z=z.values, x=[f"{h}d" for h in z.columns], y=list(z.index), text=texto, texttemplate="%{text}",
+        colorscale=[[0, "#ff4d6d"], [0.5, "#0b1220"], [1, "#00e89a"]], zmin=-lim, zmax=lim,
+        colorbar=dict(title="Exceso %"),
+        customdata=t.values, hovertemplate="%{y} · %{x}<br>exceso %{z:.2f}%<br>t=%{customdata:.2f}<extra></extra>",
+    ))
+    _layout(fig, "Exceso sobre la línea base (verde = mejor que el azar, rojo = peor)", max(320, 48 * len(z) + 110))
+    return fig
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -54,6 +107,10 @@ def renderizar_pestana_backtest(ticker_default: str = "NU"):
     h = st.radio("Horizonte (días):", bt.HORIZONTES, index=2, horizontal=True, key="bt_h")
     vista = bt.formatear(res[res["horizonte"] == h]).drop(columns=["h(d)"])
     st.dataframe(vista, use_container_width=True, hide_index=True)
+
+    st.plotly_chart(grafico_barras(res, h), use_container_width=True)
+    st.plotly_chart(grafico_mapa(res), use_container_width=True)
+    st.caption("Barras grises o apagadas = sin evidencia (n<30 o |t|<2). Solo las verdes superan al azar con respaldo estadístico.")
 
     ventajas = res[(res["horizonte"] == h) & (res["veredicto"] == "ventaja")]
     if ventajas.empty:
