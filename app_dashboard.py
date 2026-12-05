@@ -1115,7 +1115,10 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
     target_mean = f"${float(info.get('targetMeanPrice')):.2f}" if isinstance(info.get("targetMeanPrice"), (int, float)) else "N/D"
     target_high = f"${float(info.get('targetHighPrice')):.2f}" if isinstance(info.get("targetHighPrice"), (int, float)) else "N/D"
     target_low = f"${float(info.get('targetLowPrice')):.2f}" if isinstance(info.get("targetLowPrice"), (int, float)) else "N/D"
-    rec_key = html.escape(str(info.get("recommendationKey") or "HOLD").upper().replace("_", " "))
+    _rec_raw = str(info.get("recommendationKey") or "").lower()
+    _rec_es = {"strong_buy": "COMPRA FUERTE", "buy": "COMPRA", "hold": "MANTENER", "underperform": "RENDIMIENTO INFERIOR",
+               "sell": "VENTA", "strong_sell": "VENTA FUERTE"}
+    rec_key = html.escape(_rec_es.get(_rec_raw, "SIN CALIFICACIÓN"))
 
     high_52 = float(info.get("fiftyTwoWeekHigh")) if isinstance(info.get("fiftyTwoWeekHigh"), (int, float)) else precio_act
     low_52 = float(info.get("fiftyTwoWeekLow")) if isinstance(info.get("fiftyTwoWeekLow"), (int, float)) else precio_act
@@ -1263,8 +1266,10 @@ else:
 
 m3.metric("SOPORTE / RESIST.", f"${est_smc['soporte_clave']} / ${est_smc['resistencia_clave']}")
 m4.metric("VOLUMEN HOY", f"{volumen/1e6:.2f}M", f"{est_smc['volumen_relativo']}x prom.")
-m5.metric("MODELO: SUBE ≥2%/5d", f"{prob_call*100:.1f}%", delta=f"Base hist. {modelo_ia.get('tasa_base', {}).get('SUBE', 0)*100:.0f}%", delta_color="off")
-m6.metric("MODELO: BAJA ≤-2%/5d", f"{prob_put*100:.1f}%", delta=f"Base hist. {modelo_ia.get('tasa_base', {}).get('BAJA', 0)*100:.0f}%", delta_color="off")
+m5.metric("P(SUBE)", f"{prob_call*100:.1f}%", delta=f"Base {modelo_ia.get('tasa_base', {}).get('SUBE', 0)*100:.0f}%", delta_color="off",
+          help="Probabilidad del modelo de subir 2% o más en 5 días hábiles. Compárala con la base histórica (debajo).")
+m6.metric("P(BAJA)", f"{prob_put*100:.1f}%", delta=f"Base {modelo_ia.get('tasa_base', {}).get('BAJA', 0)*100:.0f}%", delta_color="off",
+          help="Probabilidad del modelo de caer 2% o más en 5 días hábiles. Compárala con la base histórica (debajo).")
 m7.metric("RSI (14)", f"{rsi_actual:.1f}")
 m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
 
@@ -1290,7 +1295,7 @@ if bot_activo:
     elif est_smc["tipo_alerta"] == "BAJISTA":
         st.error(f"**{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
     else:
-        st.info(f"📐 **{est_smc['titular']}** | {est_smc['ruptura_nivel']} — *{est_smc['diagnostico_experto']}*")
+        st.info(f"📐 **{est_smc['titular']}**\n\n🧠 *Agente Estructura SMC:* {est_smc['diagnostico_experto']}")
 
 
 # ==============================================================================
@@ -1772,5 +1777,15 @@ with t_glosario:
 
 # Auto-refresco cada 30 segundos si el modo "En Vivo (30s)" está activado
 if auto_vivo:
-    time.sleep(30)
-    st.rerun()
+    # Antes: time.sleep(30) + st.rerun() mantenía el script "ejecutándose" todo el tiempo
+    # (pantalla atenuada, botón Stop, controles que tardaban en responder).
+    # Ahora el script termina de inmediato y un fragmento con temporizador pide el refresco cada 30 s.
+    st.session_state["_frag_recien_creado"] = True
+
+    @st.fragment(run_every=30)
+    def _refresco_en_vivo():
+        if st.session_state.pop("_frag_recien_creado", False):
+            return              # primera ejecución (dentro de la corrida normal): no recargar
+        st.rerun()              # ejecuciones del temporizador: recarga toda la app
+
+    _refresco_en_vivo()
