@@ -228,7 +228,7 @@ class AgenteEstructuraMercado:
                 estado = "EXPANSIÓN LATERAL (máximos mayores, mínimos menores)"
 
         # ---- Ruptura de soporte/resistencia (con persistencia) --------------
-        ruptura = f"Rango clave | {crt['patron_crt']}"
+        ruptura = "Dentro del rango clave"
         if rompio_arriba(resistencia):
             ruptura = f"RUPTURA RESISTENCIA (${resistencia:.2f}) • Vol {vol_rel}x"
             if sev == "INFO":
@@ -246,9 +246,13 @@ class AgenteEstructuraMercado:
             dist_r = (resistencia - precio) / precio * 100
             dist_s = (precio - soporte) / precio * 100
             if 0 <= dist_r <= 1.5:
-                ruptura = f"Testeando resistencia ${resistencia:.2f} (a {dist_r:.1f}%) | {crt['patron_crt']}"
+                ruptura = f"Testeando resistencia ${resistencia:.2f} (a {dist_r:.1f}%)"
             elif 0 <= dist_s <= 1.5:
-                ruptura = f"Testeando soporte ${soporte:.2f} (a {dist_s:.1f}%) | {crt['patron_crt']}"
+                ruptura = f"Testeando soporte ${soporte:.2f} (a {dist_s:.1f}%)"
+
+        if sev == "INFO" and evento == "NINGUNO":
+            titular = (f"{ticker}: {estado} · soporte ${soporte} / resistencia ${resistencia} "
+                       f"| {crt['patron_crt']}").strip()
 
         # ---- Confluencia: dos fuentes DISTINTAS en la misma dirección --------
         # (evento estructural SMC/ruptura de nivel) + (CRT SWEEP, no expansión: la expansión es
@@ -284,7 +288,7 @@ class AgenteEstructuraMercado:
         vol = (f"Volumen de {r['volumen_relativo']}x respalda el movimiento."
                if r["confirmado_volumen"] else f"Volumen moderado ({r['volumen_relativo']}x).")
         conf = " Confluencia SMC + CRT en la misma dirección." if r["confluencia"] else ""
-        nota = " (vela del día en formación descartada)." if r["vela_en_formacion_descartada"] else "."
+        nota = " (Vela del día en formación descartada.)" if r["vela_en_formacion_descartada"] else ""
         return (f"SMC: {r['estado_estructura']} (soporte ${r['soporte_clave']:.2f} | "
                 f"resistencia ${r['resistencia_clave']:.2f}). CRT: {r['detalle_crt']} {vol}{conf}{nota}")
 
