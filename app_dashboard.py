@@ -24,6 +24,7 @@ from selector_opciones import (
 from modelo_probabilidad import entrenar_y_predecir
 from vista_backtest import renderizar_pestana_backtest
 from vista_glosario import renderizar_pestana_glosario
+from colores_corporativos import colores_corporativos
 from agente_estructura import AgenteEstructuraMercado, calcular_tamano_posicion
 
 
@@ -801,7 +802,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
   <meta charset="UTF-8">
   <style>
     :root {
-      --navy: #11052C; --accent: #820AD1; --accent-soft: #F3E8FF; --light: #F7F7F7;
+      --navy: __C_NAVY__; --accent: __C_ACCENT__; --accent-soft: __C_SOFT__; --accent-hero: __C_BRILLO__; --light: #F7F7F7;
       --card-bg: #FFFFFF; --text-dark: #1A1A1A; --text-muted: #666666;
       --green: #00875A; --green-bg: #E3FCEF; --red: #E53E3E; --red-bg: #FFEBE6;
       --gray-tag: #718096; --gray-tag-bg: #EDF2F7; --border-color: #E2E8F0;
@@ -811,7 +812,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
       background-color: var(--light); color: var(--text-dark); line-height: 1.5; padding-bottom: 40px;
     }
-    .hero { background-color: var(--navy); color: #FFFFFF; border-left: 14px solid var(--accent); padding: 28px 24px; margin-bottom: 20px; }
+    .hero { background-color: var(--navy); color: #FFFFFF; border-left: 14px solid var(--accent-hero); padding: 28px 24px; margin-bottom: 20px; }
     .hero-container { max-width: 1200px; margin: 0 auto; }
     .hero-header { display: flex; align-items: center; gap: 18px; margin-bottom: 18px; }
     .logo-box {
@@ -823,8 +824,8 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
     .hero-title-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .hero-title-area h1 { font-family: Georgia, serif; font-size: 32px; font-weight: 700; color: #FFFFFF; }
     .ticker-badge {
-      border: 1.5px solid var(--accent); color: var(--accent-soft); padding: 4px 12px;
-      border-radius: 20px; font-size: 14px; font-weight: 700; background: rgba(130, 10, 209, 0.2);
+      border: 1.5px solid var(--accent-hero); color: #FFFFFF; padding: 4px 12px;
+      border-radius: 20px; font-size: 14px; font-weight: 700; background: rgba(__C_RGB__, 0.28);
     }
     .hero-subtitle { color: #A0AEC0; font-size: 14px; margin-top: 5px; }
     .stat-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 16px; }
@@ -900,7 +901,7 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
     <div class="hero-container">
       <div class="hero-header">
         <div class="logo-box">
-          <img src="https://logo.clearbit.com/__DOMINIO__" alt="__SYMBOL__" onerror="this.style.display='none'; this.parentNode.innerText='__SYMBOL__';">
+          <img src="https://www.google.com/s2/favicons?domain=__DOMINIO__&sz=128" alt="__SYMBOL__" onerror="this.style.display='none'; this.parentNode.innerText='__SYMBOL__';">
         </div>
         <div class="hero-title-area">
           <div class="hero-title-row">
@@ -1084,6 +1085,11 @@ PLANTILLA_HTML_REPORTE = '''<!DOCTYPE html>
 </html>'''
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def _colores_marca_cacheados(symbol: str, sector: str, dominio: str) -> dict:
+    return colores_corporativos(symbol, sector, dominio)
+
+
 def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders):
     nombre_empresa = html.escape(str(info.get("longName") or info.get("shortName") or symbol))
     exchange = html.escape(str(info.get("exchange") or "NYSE / NASDAQ"))
@@ -1155,7 +1161,14 @@ def construir_informe_html_dinamico(symbol, precio_act, info, noticias, insiders
     else:
         insider_html = f'<div class="flow-empty">No se reportan transacciones recientes de directivos (Form 4) en los últimos días para <b>{symbol}</b>.</div>'
 
+    pal = _colores_marca_cacheados(symbol, str(info.get("sector") or ""), dominio)
+
     reemplazos = {
+        "__C_NAVY__": pal["navy"],
+        "__C_ACCENT__": pal["accent"],
+        "__C_SOFT__": pal["accent_soft"],
+        "__C_BRILLO__": pal["brillo"],
+        "__C_RGB__": pal["accent_rgb"],
         "__DOMINIO__": dominio,
         "__SYMBOL__": symbol,
         "__NOMBRE_EMPRESA__": nombre_empresa,
