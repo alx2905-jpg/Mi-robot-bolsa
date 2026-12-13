@@ -239,7 +239,7 @@ class AgenteVigíaComparador:
         n = np.linalg.norm(a) * np.linalg.norm(b)
         return float(np.dot(a, b) / n) if n else 0.0
 
-    def analizar_y_comparar(self, ticker: str, base_historica: list[dict]) -> dict:
+    def analizar_y_comparar(self, ticker: str, base_historica: list[dict], generar_tesis: bool = True) -> dict:
         noticias_detalle = self.obtener_noticias_detalladas(ticker)
         titulares = self.obtener_noticias_en_vivo(ticker, noticias_detalle)
         calendario = self.obtener_calendario_economico(ticker)
@@ -328,7 +328,8 @@ class AgenteVigíaComparador:
             "2) sesgo (Alcista / Bajista / Esperar confirmación) y horizonte, 3) estructura de opciones posible "
             "y nivel de invalidación. Aclara que la muestra es pequeña y que no es asesoría financiera."
         )
-        tesis = self.cerebro.analizar_profundo(prompt_estratega)
+        # El radar de GitHub Actions no usa la tesis: se omite para ahorrar una llamada a Gemini por ticker
+        tesis = self.cerebro.analizar_profundo(prompt_estratega) if generar_tesis else ""
 
         return {
             "ticker": ticker,
