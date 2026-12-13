@@ -110,7 +110,7 @@ jobs:
 
       - name: Caché del Arqueólogo (ahorra cuota de API)
         if: steps.guardia.outputs.ejecutar == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: cache_arqueologo
           key: arqueologo-${{ github.run_id }}
