@@ -790,12 +790,16 @@ def cargar_datos_y_modelo(symbol, inter):
         for n in raw_news[:3]:
             c = n.get("content", n) if isinstance(n, dict) else {}
             titulo = html.escape(str(c.get("title") or f"Actualización de mercado {symbol}"))
-            resumen = html.escape(str(c.get("summary") or c.get("description") or "Reporte corporativo reciente."))
+            # Se recorta ANTES de escapar: cortar después puede partir una entidad (&amp; -> &am)
+            resumen = html.escape(str(c.get("summary") or c.get("description") or "Reporte corporativo reciente.")[:220])
             prov_obj = c.get("provider")
             prov = html.escape(str(prov_obj.get("displayName") if isinstance(prov_obj, dict) else "Mercado"))
             link_obj = c.get("canonicalUrl") or c.get("clickThroughUrl")
-            url = link_obj.get("url") if isinstance(link_obj, dict) else f"https://finance.yahoo.com/quote/{symbol}"
-            noticias_limpias.append({"titulo": titulo, "resumen": resumen[:220], "prov": prov, "url": url})
+            url = link_obj.get("url") if isinstance(link_obj, dict) else ""
+            if not str(url).lower().startswith(("https://", "http://")):   # bloquea javascript:, data:, etc.
+                url = f"https://finance.yahoo.com/quote/{symbol}"
+            url = html.escape(str(url), quote=True)
+            noticias_limpias.append({"titulo": titulo, "resumen": resumen, "prov": prov, "url": url})
     except Exception:
         noticias_limpias = []
 
