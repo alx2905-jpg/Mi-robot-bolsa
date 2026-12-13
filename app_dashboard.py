@@ -13,6 +13,7 @@ import io
 import os
 import json
 import base64
+import hmac
 import urllib.request
 from vista_agentes_ia import renderizar_pestana_agentes_ia
 from selector_opciones import (
@@ -489,6 +490,26 @@ def calcular_resumen_institucional_cadena(df_oi_calc: pd.DataFrame, precio_actua
 # ==============================================================================
 st.set_page_config(page_title="OPTIONBOT PRO • Centro Cuantitativo", page_icon="⚡", layout="wide")
 
+def _verificar_acceso() -> bool:
+    """Contraseña de la app (secreto APP_PASSWORD). Sin ella configurada, la app queda en modo solo lectura."""
+    clave = str(st.secrets.get("APP_PASSWORD", ""))
+    if not clave:
+        return False
+    if st.session_state.get("autenticado"):
+        return True
+    st.title("⚡ OPTIONBOT PRO")
+    ingresada = st.text_input("Contraseña", type="password")
+    if ingresada:
+        if hmac.compare_digest(ingresada.encode(), clave.encode()):
+            st.session_state["autenticado"] = True
+            st.rerun()
+        else:
+            st.error("Contraseña incorrecta.")
+    st.stop()
+
+
+ACCESO_OK = _verificar_acceso()
+
 st.markdown("""
 <style>
     .stApp { background-color: #060b12; color: #b8d0e8; font-family: 'Courier New', monospace; }
@@ -554,6 +575,9 @@ for clave_sec in ["GEMINI_API_KEY", "GROQ_API_KEY"]:
 
 
 def sincronizar_watchlist_github(lista_tickers: list[str]) -> bool:
+    if not ACCESO_OK:
+        st.sidebar.error("Configura APP_PASSWORD en Streamlit Secrets para poder editar la vigilancia 24/7.")
+        return False
     gh_token = st.secrets.get("GITHUB_TOKEN", "")
     if not gh_token:
         st.sidebar.error("Falta GITHUB_TOKEN en Streamlit Secrets.")
