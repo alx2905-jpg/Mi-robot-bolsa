@@ -13,6 +13,15 @@ IV_MIN, IV_MAX = 0.05, 3.0   # rango razonable de IV (5% - 300%); fuera de él, 
 EDGE_MINIMO = 0.05           # diferencia mínima prob_sube - prob_baja para operar una dirección
 
 
+def _num(valor, default: float = 0.0) -> float:
+    """float seguro: yfinance devuelve NaN/None en bid, ask, volumen u open interest fuera de horario."""
+    try:
+        x = float(valor)
+    except (TypeError, ValueError):
+        return default
+    return x if np.isfinite(x) else default
+
+
 def _a_fecha(valor) -> date | None:
     if valor is None:
         return None
@@ -114,8 +123,8 @@ def seleccionar_top5_contratos(
     fuente = calls if direccion == "CALL" else puts
     filas = []
     for _, row in fuente.iterrows():
-        bid = float(row.get("bid", 0) or 0)
-        ask = float(row.get("ask", 0) or 0)
+        bid = _num(row.get("bid"))
+        ask = _num(row.get("ask"))
         if bid <= 0 or ask <= 0 or ask < bid:        # sin cotización viva: no se usa lastPrice (puede ser viejo)
             continue
         prima = round((bid + ask) / 2, 2)
@@ -124,9 +133,9 @@ def seleccionar_top5_contratos(
             continue
 
         spread_pct = (ask - bid) / prima * 100
-        oi = int(row.get("openInterest", 0) or 0)
-        vol_opt = int(row.get("volume", 0) or 0)
-        sigma = float(row.get("impliedVolatility", 0) or 0)
+        oi = int(_num(row.get("openInterest")))
+        vol_opt = int(_num(row.get("volume")))
+        sigma = _num(row.get("impliedVolatility"))
         if oi < min_oi or spread_pct > max_spread_pct or not (IV_MIN <= sigma <= IV_MAX):
             continue
 
