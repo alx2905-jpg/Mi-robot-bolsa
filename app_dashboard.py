@@ -491,10 +491,13 @@ def calcular_resumen_institucional_cadena(df_oi_calc: pd.DataFrame, precio_actua
 st.set_page_config(page_title="OPTIONBOT PRO • Centro Cuantitativo", page_icon="⚡", layout="wide")
 
 def _verificar_acceso() -> bool:
-    """Contraseña de la app (secreto APP_PASSWORD). Sin ella configurada, la app queda en modo solo lectura."""
+    """Contraseña de la app (secreto APP_PASSWORD). Sin ella configurada, la app NO abre (falla cerrada)."""
     clave = str(st.secrets.get("APP_PASSWORD", ""))
     if not clave:
-        return False
+        st.title("⚡ OPTIONBOT PRO")
+        st.error("Falta el secreto APP_PASSWORD. En Streamlit Cloud: Manage app → Settings → Secrets, "
+                 "agrega  APP_PASSWORD = \"tu_clave\"  y guarda.")
+        st.stop()
     if st.session_state.get("autenticado"):
         return True
     st.title("⚡ OPTIONBOT PRO")
