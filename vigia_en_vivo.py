@@ -13,7 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 from agente_arqueologo import AgenteArqueologo
-from agente_estructura import AgenteEstructuraMercado
+from agente_estructura import AgenteEstructuraMercado, hay_vela_en_formacion
 from agente_vigia import AgenteVigíaComparador
 
 ANOS_HISTORIA = 12
@@ -115,13 +115,15 @@ def ejecutar_barrido_autonomo():
             est = experto.analizar_estructura(ticker, df, usar_ia=False, solo_velas_cerradas=True)
 
             base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
-            res = vigia.analizar_y_comparar(ticker, base)
+            res = vigia.analizar_y_comparar(ticker, base, generar_tesis=False)
 
             macro, diag = res["macro"], res["diagnostico_noticias"]
             probs, top1 = res["metricas_probabilidad"], res["top_analogos"][0]
             cal = res.get("calendario") or []
             agenda_txt = "; ".join(f"{e['fecha'][:10]} {e['evento']}" for e in cal[:2]) or "sin eventos de alto impacto"
-            pre = obtener_pulso_premercado(ticker, macro["precio_actual"], est["soporte_clave"], est["resistencia_clave"])
+            # Cierre anterior REAL: si hay vela en formación, la última fila es hoy (parcial) y el cierre es la previa
+            cierre_ant = float(df["Close"].iloc[-2] if (hay_vela_en_formacion(df) and len(df) > 1) else df["Close"].iloc[-1])
+            pre = obtener_pulso_premercado(ticker, cierre_ant, est["soporte_clave"], est["resistencia_clave"])
 
             lineas.append(
                 f"* {ticker} ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
