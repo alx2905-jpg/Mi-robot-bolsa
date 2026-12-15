@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 from scipy.stats import norm
+from registro import logger
 
 MIN_OPEN_INTEREST = 50
 MAX_SPREAD_PCT = 25.0        # (ask - bid) / mid, en %
@@ -58,7 +59,8 @@ def obtener_alerta_earnings(activo: yf.Ticker, fecha_vencimiento: str) -> dict:
         if proxima:
             return {"tiene_fecha": True, "fecha": proxima.strftime("%Y-%m-%d"),
                     "dias": (proxima - hoy).days, "riesgo_iv_crush": hoy <= proxima <= venc}
-    except Exception:
+    except Exception as _e:
+        logger.warning("obtener_alerta_earnings: %s: %s", type(_e).__name__, _e)
         pass
     return vacio
 
@@ -85,7 +87,8 @@ def calcular_iv_rank(df_diario: pd.DataFrame, iv_actual_pct: float) -> dict:
         else:
             estado, consejo = "PRIMAS CARAS (IV alta)", "Cautela con compras directas; valora Vertical Spreads para reducir Vega."
         return {**base, "iv_rank": round(rank, 1), "estado": estado, "consejo": consejo}
-    except Exception:
+    except Exception as _e:
+        logger.warning("calcular_iv_rank: %s: %s", type(_e).__name__, _e)
         return {**base, "iv_rank": 50.0, "estado": "NEUTRAL", "consejo": "Sin datos suficientes de volatilidad."}
 
 
@@ -108,6 +111,7 @@ def seleccionar_top5_contratos(
     prob_baja: float,
     presupuesto_max: float,
     r: float = 0.045,
+    q: float = 0.0,
     min_oi: int = MIN_OPEN_INTEREST,
     max_spread_pct: float = MAX_SPREAD_PCT,
 ) -> tuple[str, float, pd.DataFrame]:
@@ -140,15 +144,15 @@ def seleccionar_top5_contratos(
             continue
 
         K = float(row["strike"])
-        d1 = (np.log(precio_actual / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
+        d1 = (np.log(precio_actual / K) + (r - q + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
         d2 = d1 - sigma * np.sqrt(T)
 
         if direccion == "CALL":
-            delta, prob_itm = float(norm.cdf(d1)), float(norm.cdf(d2)) * 100
+            delta, prob_itm = float(np.exp(-q * T) * norm.cdf(d1)), float(norm.cdf(d2)) * 100
             breakeven = round(K + prima, 2)
             dist_be = (breakeven - precio_actual) / precio_actual * 100
         else:
-            delta, prob_itm = float(norm.cdf(d1) - 1), float(norm.cdf(-d2)) * 100
+            delta, prob_itm = float(np.exp(-q * T) * (norm.cdf(d1) - 1)), float(norm.cdf(-d2)) * 100
             breakeven = round(K - prima, 2)
             dist_be = (precio_actual - breakeven) / precio_actual * 100
 

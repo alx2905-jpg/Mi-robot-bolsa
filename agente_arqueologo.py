@@ -7,6 +7,7 @@ import pandas as pd
 import yfinance as yf
 
 from ai_brain import CerebroFinanciero, limpiar_json
+from registro import logger
 
 CACHE_DIR = os.environ.get("ARQUEOLOGO_CACHE_DIR", "cache_arqueologo")
 CACHE_TTL_DIAS = 7  # el historial no cambia a diario: se refresca una vez por semana
@@ -30,9 +31,10 @@ class AgenteArqueologo:
         self.cerebro = CerebroFinanciero()
 
     # ----------------------------------------------------------------- caché
-    @staticmethod
-    def _ruta_cache(ticker: str, anos: int) -> str:
-        return os.path.join(CACHE_DIR, f"{ticker.upper()}_{anos}y.json")
+    def _ruta_cache(self, ticker: str, anos: int) -> str:
+        # El modelo de embedding va en el nombre: vectores de modelos distintos no son comparables entre sí
+        modelo = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in self.cerebro.embedding_model)
+        return os.path.join(CACHE_DIR, f"{ticker.upper()}_{anos}y_{modelo}.json")
 
     def cargar_cache(self, ticker: str, anos: int) -> list[dict] | None:
         ruta = self._ruta_cache(ticker, anos)
@@ -46,7 +48,8 @@ class AgenteArqueologo:
             for e in datos:
                 e["embedding"] = np.array(e["embedding"], dtype=np.float32)
             return datos
-        except Exception:
+        except Exception as _e:
+            logger.warning("cargar_cache: %s: %s", type(_e).__name__, _e)
             return None
 
     def guardar_cache(self, ticker: str, anos: int, base: list[dict]) -> None:

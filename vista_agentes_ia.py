@@ -202,9 +202,9 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
         "NO como probabilidad real (con 4 casos los porcentajes solo pueden ser 0/25/50/75/100%)."
     )
     p1, p2, p3, p4 = st.columns(4)
-    p1.metric("Análogos que subieron a 5D", f"{probs['prob_subida_5d']}%")
-    p2.metric("Análogos que subieron a 15D", f"{probs['prob_subida_15d']}%", f"Retorno prom: {probs['retorno_esp_15d']}%")
-    p3.metric("Análogos que subieron a 30D", f"{probs['prob_subida_30d']}%", f"Retorno prom: {probs['retorno_esp_30d']}%")
+    p1.metric("Análogos que subieron a 5D", f"{probs['suben_5d']} de {probs['n_analogos']}")
+    p2.metric("Análogos que subieron a 15D", f"{probs['suben_15d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_15d']}%")
+    p3.metric("Análogos que subieron a 30D", f"{probs['suben_30d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_30d']}%")
     p4.metric("Análogo más cercano", analogos[0]["fecha"], f"coseno {analogos[0]['similitud_cruda']:.2f}")
 
     # BLOQUE 3: Gráfico de Trayectorias Análogas Superpuestas

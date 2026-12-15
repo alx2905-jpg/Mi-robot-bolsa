@@ -12,6 +12,7 @@ import pandas as pd
 import yfinance as yf
 
 from ai_brain import CerebroFinanciero, limpiar_json
+from registro import logger
 
 MIN_ANALOGOS_PARA_PROBABILIDAD = 4
 
@@ -66,7 +67,8 @@ class AgenteVigíaComparador:
         try:
             info = yf.Ticker(ticker).info or {}
             return str(info.get("shortName") or info.get("longName") or "").strip()
-        except Exception:
+        except Exception as _e:
+            logger.warning("_nombre_empresa: %s: %s", type(_e).__name__, _e)
             return ""
 
     def _leer_google_news_rss(self, consulta: str, limite: int = 5, idioma: str = "en") -> list[dict]:
@@ -87,7 +89,8 @@ class AgenteVigíaComparador:
                         "link": l.text.strip() if (l is not None and l.text) else "",
                     })
             return out
-        except Exception:
+        except Exception as _e:
+            logger.warning("_leer_google_news_rss: %s: %s", type(_e).__name__, _e)
             return []
 
     def _noticias_yahoo(self, ticker: str) -> list[dict]:
@@ -103,7 +106,8 @@ class AgenteVigíaComparador:
                 fecha = str(c.get("pubDate") or "")[:10]
                 if titulo:
                     out.append({"titulo": titulo.strip(), "fecha": fecha, "link": link})
-        except Exception:
+        except Exception as _e:
+            logger.warning("_noticias_yahoo: %s: %s", type(_e).__name__, _e)
             pass
         return out
 
@@ -125,7 +129,8 @@ class AgenteVigíaComparador:
                     out.append({"titulo": t.text.strip(), "fecha": (u.text[:10] if u is not None and u.text else ""),
                                 "link": lk.get("href", "") if lk is not None else ""})
             return out
-        except Exception:
+        except Exception as _e:
+            logger.warning("_filings_sec: %s: %s", type(_e).__name__, _e)
             return []
 
     def obtener_noticias_detalladas(self, ticker: str) -> list[dict]:
@@ -150,7 +155,8 @@ class AgenteVigíaComparador:
             for k, fut in futuros.items():
                 try:
                     resultados[k] = fut.result(timeout=15)
-                except Exception:
+                except Exception as _e:
+                    logger.warning("obtener_noticias_detalladas: %s: %s", type(_e).__name__, _e)
                     resultados[k] = []
 
         detalle, vistos = [], set()
@@ -184,7 +190,8 @@ class AgenteVigíaComparador:
                 f = f[0] if isinstance(f, (list, tuple)) else f
                 if hasattr(f, "strftime"):
                     return f.strftime("%Y-%m-%d")
-        except Exception:
+        except Exception as _e:
+            logger.warning("_proximo_earnings: %s: %s", type(_e).__name__, _e)
             pass
         return None
 
@@ -206,7 +213,8 @@ class AgenteVigíaComparador:
                             "previo": e.get("previous", ""), "pronostico": e.get("forecast", ""),
                             "_orden": f,
                         })
-            except Exception:
+            except Exception as _e:
+                logger.warning("obtener_calendario_economico: %s: %s", type(_e).__name__, _e)
                 continue
         eventos.sort(key=lambda x: x["_orden"])
         for e in eventos:
@@ -303,13 +311,17 @@ class AgenteVigíaComparador:
                 "retorno_esp_15d": round(float(np.mean([e["post_15d_%"] for e in top])), 2),
                 "retorno_esp_30d": round(float(np.mean([e["post_30d_%"] for e in top])), 2),
                 "n_analogos": len(top),
+                # Con n=4 un porcentaje solo puede ser 0/25/50/75/100: se muestra "k de n" para no aparentar precisión
+                "suben_5d": sum(1 for e in top if e["post_5d_%"] > 0),
+                "suben_15d": sum(1 for e in top if e["post_15d_%"] > 0),
+                "suben_30d": sum(1 for e in top if e["post_30d_%"] > 0),
                 "confiable": False,  # n=4: solo contexto cualitativo, nunca probabilidad real
             }
         else:
             prob = {
                 "prob_subida_5d": 50.0, "prob_subida_15d": 50.0, "prob_subida_30d": 50.0,
                 "retorno_esp_15d": 0.0, "retorno_esp_30d": 0.0,
-                "n_analogos": len(top), "confiable": False,
+                "n_analogos": len(top), "suben_5d": 0, "suben_15d": 0, "suben_30d": 0, "confiable": False,
             }
 
         resumen = "\n".join(
@@ -321,8 +333,8 @@ class AgenteVigíaComparador:
             f"Eres un estratega de opciones prudente. Evalúa {ticker} (precio ${macro['precio_actual']}).\n\n"
             f"SITUACIÓN ACTUAL: {diag['resumen_ejecutivo']}\nRiesgos macro: {', '.join(map(str, diag['factores_riesgo_macro']))}\n\n"
             f"EVENTOS HISTÓRICOS MÁS PARECIDOS (solo {len(top)}, muestra pequeña):\n{resumen}\n\n"
-            f"Resultado de los análogos: subida a 15D en {prob['prob_subida_15d']}% de los casos "
-            f"(retorno medio {prob['retorno_esp_15d']}%), a 30D {prob['prob_subida_30d']}% "
+            f"Resultado de los análogos: a 15D subieron {prob['suben_15d']} de {prob['n_analogos']} "
+            f"(retorno medio {prob['retorno_esp_15d']}%); a 30D subieron {prob['suben_30d']} de {prob['n_analogos']} "
             f"(retorno medio {prob['retorno_esp_30d']}%).\n\n"
             "Redacta en español, máximo 3 párrafos cortos: 1) qué enseña la historia frente a hoy, "
             "2) sesgo (Alcista / Bajista / Esperar confirmación) y horizonte, 3) estructura de opciones posible "

@@ -15,6 +15,8 @@ import yfinance as yf
 from agente_arqueologo import AgenteArqueologo
 from agente_estructura import AgenteEstructuraMercado, hay_vela_en_formacion
 from agente_vigia import AgenteVigíaComparador
+from registro import logger
+from indicadores import rsi_wilder
 
 ANOS_HISTORIA = 12
 MAX_CARACTERES_WHATSAPP = 1500
@@ -63,10 +65,7 @@ def calcular_pulso_tecnico(df: pd.DataFrame) -> dict:
         return {"senal": "NEUTRAL", "rsi": 50.0}
     e9 = df["Close"].ewm(span=9, adjust=False).mean()
     e21 = df["Close"].ewm(span=21, adjust=False).mean()
-    delta = df["Close"].diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    rsi = float((100 - 100 / (1 + gain / loss.replace(0, float("nan")))).iloc[-1])
+    rsi = float(rsi_wilder(df["Close"]).iloc[-1])
 
     if e9.iloc[-2] <= e21.iloc[-2] and e9.iloc[-1] > e21.iloc[-1]:
         senal = "CRUCE ALCISTA (EMA9 > EMA21)"
@@ -94,7 +93,8 @@ def obtener_pulso_premercado(ticker: str, cierre_ant: float, soporte: float, res
         elif abs(gap) >= 1.5:
             nota += " GAP FUERTE"
         return nota
-    except Exception:
+    except Exception as _e:
+        logger.warning("obtener_pulso_premercado: %s: %s", type(_e).__name__, _e)
         return "N/D"
 
 
@@ -113,31 +113,45 @@ def ejecutar_barrido_autonomo():
             df = descargar_diario(ticker)
             pulso = calcular_pulso_tecnico(df)
             est = experto.analizar_estructura(ticker, df, usar_ia=False, solo_velas_cerradas=True)
+            # Cierre anterior REAL: si hay vela en formación, la última fila es hoy (parcial) y el cierre es la previa
+            en_formacion = hay_vela_en_formacion(df) and len(df) > 1
+            cierre_ant = float(df["Close"].iloc[-2] if en_formacion else df["Close"].iloc[-1])
+            pre = obtener_pulso_premercado(ticker, cierre_ant, est["soporte_clave"], est["resistencia_clave"])
+            precio = float(df["Close"].iloc[-1])
+            var_1d = (precio / float(df["Close"].iloc[-2]) - 1) * 100 if len(df) > 1 else 0.0
+        except Exception as e:
+            logger.warning("radar %s (técnico): %s: %s", ticker, type(e).__name__, e)
+            lineas.append(f"* {ticker}: error en datos técnicos ({type(e).__name__}: {str(e)[:60]})\n")
+            continue
 
+        bloque_ia = ""
+        try:
             base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
             res = vigia.analizar_y_comparar(ticker, base, generar_tesis=False)
-
             macro, diag = res["macro"], res["diagnostico_noticias"]
             probs, top1 = res["metricas_probabilidad"], res["top_analogos"][0]
             cal = res.get("calendario") or []
             agenda_txt = "; ".join(f"{e['fecha'][:10]} {e['evento']}" for e in cal[:2]) or "sin eventos de alto impacto"
-            # Cierre anterior REAL: si hay vela en formación, la última fila es hoy (parcial) y el cierre es la previa
-            cierre_ant = float(df["Close"].iloc[-2] if (hay_vela_en_formacion(df) and len(df) > 1) else df["Close"].iloc[-1])
-            pre = obtener_pulso_premercado(ticker, cierre_ant, est["soporte_clave"], est["resistencia_clave"])
-
-            lineas.append(
-                f"* {ticker} ${macro['precio_actual']} ({macro['variacion_1d_%']:+.2f}%)\n"
-                f"  Pre-mercado: {pre}\n"
-                f"  Estructura: {est['estado_estructura']} | Evento: {est['evento_smc']} ({est['severidad']})\n"
-                f"  Niveles: S ${est['soporte_clave']} / R ${est['resistencia_clave']}\n"
-                f"  Técnico: {pulso['senal']} | RSI {pulso['rsi']}\n"
+            precio, var_1d = macro["precio_actual"], macro["variacion_1d_%"]
+            bloque_ia = (
                 f"  Noticias: {diag.get('sentimiento_general')} ({diag.get('puntaje_impacto')}/10)\n"
                 f"  Agenda: {agenda_txt}\n"
-                f"  Análogos (n={probs['n_analogos']}, solo contexto): subió a 15D en {probs['prob_subida_15d']}% | "
+                f"  Análogos (solo contexto): {probs['suben_15d']} de {probs['n_analogos']} subieron a 15D | "
                 f"más cercano {top1['fecha']}\n"
             )
         except Exception as e:
-            lineas.append(f"* {ticker}: error ({type(e).__name__}: {str(e)[:60]})\n")
+            # La parte de IA (noticias, embeddings, análogos) depende de APIs externas: si falla, el reporte técnico sale igual
+            logger.warning("radar %s (IA): %s: %s", ticker, type(e).__name__, e)
+            bloque_ia = f"  IA no disponible hoy ({type(e).__name__}); se omiten noticias y análogos.\n"
+
+        lineas.append(
+            f"* {ticker} ${precio:.2f} ({var_1d:+.2f}%)\n"
+            f"  Pre-mercado: {pre}\n"
+            f"  Estructura: {est['estado_estructura']} | Evento: {est['evento_smc']} ({est['severidad']})\n"
+            f"  Niveles: S ${est['soporte_clave']} / R ${est['resistencia_clave']}\n"
+            f"  Técnico: {pulso['senal']} | RSI {pulso['rsi']}\n"
+            + bloque_ia
+        )
 
     mensaje = "\n".join(lineas)
     print(mensaje)

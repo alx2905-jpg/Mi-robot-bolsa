@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+from registro import logger
 
 VENTANA_PIVOTE = 4          # velas a cada lado para confirmar un swing
 PERSISTENCIA_RUPTURA = 3    # una ruptura sigue "vigente" este nº de velas
@@ -32,7 +33,8 @@ def hay_vela_en_formacion(df: pd.DataFrame) -> bool:
         if ahora.weekday() >= 5:
             return False
         return dtime(9, 30) <= ahora.time() < dtime(16, 15)
-    except Exception:
+    except Exception as _e:
+        logger.warning("hay_vela_en_formacion: %s: %s", type(_e).__name__, _e)
         return False
 
 
@@ -304,7 +306,8 @@ class AgenteEstructuraMercado:
                 "Describe el escenario y el nivel de invalidación; no des órdenes de compra o venta."
             )
             return CerebroFinanciero().filtrar_rapido(prompt, json_mode=False).strip() or base
-        except Exception:
+        except Exception as _e:
+            logger.warning("_lectura: %s: %s", type(_e).__name__, _e)
             return base
 
 

@@ -14,6 +14,8 @@ import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, log_loss
 from sklearn.model_selection import TimeSeriesSplit
+from registro import logger
+from indicadores import rsi_wilder
 
 FEATURES = ["Ret_1d", "Ret_5d", "Dist_EMA21", "RSI", "Vol_20d", "Vol_Rel"]
 HORIZONTE = 5
@@ -28,10 +30,7 @@ def construir_features(df: pd.DataFrame) -> pd.DataFrame:
     d["Ret_5d"] = d["Close"].pct_change(5)
     ema = d["Close"].ewm(span=21, adjust=False).mean()
     d["Dist_EMA21"] = (d["Close"] - ema) / ema
-    delta = d["Close"].diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    d["RSI"] = 100 - 100 / (1 + gain / loss.replace(0, np.nan))
+    d["RSI"] = rsi_wilder(d["Close"])
     d["Vol_20d"] = d["Ret_1d"].rolling(20).std()
     d["Vol_Rel"] = d["Volume"] / d["Volume"].rolling(20).mean().replace(0, np.nan)
     return d.replace([np.inf, -np.inf], np.nan)
@@ -85,7 +84,8 @@ def entrenar_y_predecir(df_diario: pd.DataFrame) -> dict:
         base_acc.append(float((yy.iloc[te] == yy.iloc[tr].mode().iloc[0]).mean()))
         try:
             ll.append(log_loss(yy.iloc[te], proba, labels=list(m.classes_)))
-        except Exception:
+        except Exception as _e:
+            logger.warning("entrenar_y_predecir: %s: %s", type(_e).__name__, _e)
             pass
 
     modelo = _nuevo_modelo().fit(X, yy)

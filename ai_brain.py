@@ -5,6 +5,7 @@ de st.secrets (Streamlit Cloud). Importar este módulo NO requiere streamlit.
 """
 import json
 import os
+import time
 
 import numpy as np
 from google import genai
@@ -124,7 +125,7 @@ class CerebroFinanciero:
             f"Analiza los siguientes titulares recientes sobre {ticker}.\n"
             "Devuelve ÚNICAMENTE un JSON válido con esta estructura exacta:\n"
             '{"sentimiento_general": "ALCISTA | BAJISTA | NEUTRAL", '
-            '"puntaje_impacto": <entero de -10 a 10>, '
+            '"puntaje_impacto": <entero de 1 a 10, intensidad del impacto sin signo>, '
             '"catalizadores_clave": ["..."], "factores_riesgo_macro": ["..."], '
             f'"resumen_ejecutivo": "Síntesis de 2 líneas sobre qué mueve hoy a {ticker}"}}\n\n'
             f"Titulares:\n{lista}"
@@ -136,11 +137,21 @@ class CerebroFinanciero:
         """Vector de 768 dimensiones (normalizado) para medir similitud semántica."""
         if not self.gemini_client:
             raise RuntimeError("Se requiere GEMINI_API_KEY para generar embeddings.")
-        r = self.gemini_client.models.embed_content(
-            model=self.embedding_model,
-            contents=texto,
-            config=types.EmbedContentConfig(output_dimensionality=768),
-        )
+        ultimo_error = None
+        for intento in range(3):
+            try:
+                r = self.gemini_client.models.embed_content(
+                    model=self.embedding_model,
+                    contents=texto,
+                    config=types.EmbedContentConfig(output_dimensionality=768),
+                )
+                break
+            except Exception as e:          # cuota (429) o fallo transitorio: espera y reintenta
+                ultimo_error = e
+                print(f"[Aviso] Embedding falló (intento {intento + 1}/3): {type(e).__name__}")
+                time.sleep(2 * (intento + 1))
+        else:
+            raise RuntimeError(f"No se pudo generar el embedding tras 3 intentos: {type(ultimo_error).__name__}") from ultimo_error
         v = np.array(r.embeddings[0].values, dtype=np.float32)
         n = np.linalg.norm(v)
         return v / n if n > 0 else v
