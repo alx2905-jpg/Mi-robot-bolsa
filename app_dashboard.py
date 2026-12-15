@@ -40,10 +40,29 @@ from agente_estructura import calcular_tamano_posicion
 from registro import logger
 
 
+def _verificar_versiones_modulos() -> None:
+    """Si un archivo del repo quedó sin actualizar, lo dice con claridad en vez de fallar con un TypeError."""
+    import inspect
+    import calculos_opciones
+    import selector_opciones
+    esperado = {
+        "selector_opciones.py": ("q" in inspect.signature(selector_opciones.seleccionar_top5_contratos).parameters),
+        "calculos_opciones.py": ("div_q" in inspect.signature(calculos_opciones.construir_html_cadena_ibkr).parameters),
+    }
+    viejos = [n for n, ok in esperado.items() if not ok]
+    if viejos:
+        st.error("⚠️ Hay archivos desactualizados en el repositorio: **" + ", ".join(viejos) +
+                 "**. Súbelos de nuevo (mismo nombre, en la raíz del repo), espera el redespliegue y recarga la app.")
+        st.stop()
+
+
+
+
 # ==============================================================================
 # 1. TEMA VISUAL OPTIONBOT PRO (DARK TERMINAL)
 # ==============================================================================
 st.set_page_config(page_title="OPTIONBOT PRO • Centro Cuantitativo", page_icon="⚡", layout="wide")
+_verificar_versiones_modulos()
 
 def _verificar_acceso() -> bool:
     """Contraseña de la app (secreto APP_PASSWORD). Sin ella configurada, la app NO abre (falla cerrada)."""
