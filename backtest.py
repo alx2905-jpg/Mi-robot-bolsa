@@ -111,13 +111,18 @@ def evaluar_grupo(nombre: str, idx: list[int], direcciones: dict[int, int], fwd:
     for h in HORIZONTES:
         base_larga = fwd[h].dropna()
         ids = _sin_solape(idx, h) if sin_solape else sorted(idx)
-        r = np.array([direcciones[i] * fwd[h].iloc[i] - costo for i in ids if not np.isnan(fwd[h].iloc[i])])
-        if len(r) == 0:
+        validos = [i for i in ids if not np.isnan(fwd[h].iloc[i])]
+        if not validos:
             continue
-        # base: mismo signo medio que el grupo (si el grupo es mayormente corto, la base también)
-        signo = np.sign(np.mean([direcciones[i] for i in ids])) or 1.0
-        ret_base = float(signo * base_larga.mean() - costo)
-        t = _t_stat(r, ret_base)
+        dirs = np.array([direcciones[i] for i in validos], dtype=float)
+        r = np.array([direcciones[i] * fwd[h].iloc[i] - costo for i in validos])
+        # Línea base honesta: lo que ganaría operar las MISMAS direcciones en días cualesquiera, es decir, la
+        # deriva media del activo según la dirección de cada operación (long: +deriva, corto: -deriva).
+        # En un grupo mixto (mitad largos, mitad cortos) la base se compensa; antes se usaba el signo medio
+        # completo y eso inflaba la "ventaja" en activos con tendencia (p. ej. AAPL subiendo).
+        base_i = dirs * float(base_larga.mean()) - costo
+        ret_base = float(base_i.mean())
+        t = _t_stat(r - base_i, 0.0)          # exceso por operación frente a su propia base
         if len(r) < MIN_N:
             v = "insuficiente (n<30)"
         elif abs(t) < 2:
@@ -197,7 +202,9 @@ def backtest_modelo(df: pd.DataFrame, costo_bps: float = 5.0, reentrenar_cada: i
     ops = ops[ops["i"].isin(elegidos)]
     rets = (ops["dir"] * ops["ret"] - costo).values
     base_larga = float(r["ret"].mean())
-    base = float(np.sign(ops["dir"].mean() if len(ops) else 1) * base_larga - costo)
+    base_i = ops["dir"].values.astype(float) * base_larga - costo      # deriva según la dirección de cada operación
+    base = float(base_i.mean()) if len(base_i) else 0.0
+    t_modelo = _t_stat(rets - base_i, 0.0) if len(rets) > 1 else float("nan")
     clase_comun = r["real"].dropna().mode().iloc[0]
     return {
         "valido": True,
@@ -208,9 +215,9 @@ def backtest_modelo(df: pd.DataFrame, costo_bps: float = 5.0, reentrenar_cada: i
         "acierto_operaciones": round(float((rets > 0).mean()), 3) if len(rets) else None,
         "ret_medio_op": round(float(rets.mean()), 5) if len(rets) else None,
         "ret_base": round(base, 5),
-        "t_vs_base": round(_t_stat(rets, base), 2) if len(rets) > 1 else None,
+        "t_vs_base": round(t_modelo, 2) if len(rets) > 1 else None,
         "veredicto": ("insuficiente (n<30)" if len(rets) < MIN_N else
-                      "no distinguible de azar" if abs(_t_stat(rets, base)) < 2 else
+                      "no distinguible de azar" if abs(t_modelo) < 2 else
                       "ventaja" if rets.mean() > base else "peor que la base"),
     }
 
