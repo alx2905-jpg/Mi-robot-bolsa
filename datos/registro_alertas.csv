@@ -1,2 +1,2 @@
 id,fecha_alerta,fecha_senal,ticker,evento,direccion,severidad,confluencia,plan_valido,veredicto,precio_ref,entrada,stop,objetivo,estado,fecha_entrada,ret_1d,ret_3d,ret_5d,r_multiple,resultado,deriva_5d
-NVDA|BOS_BAJISTA|BAJISTA|2026-12-16,2026-12-18T01:02,2026-12-16,NVDA,BOS_BAJISTA,BAJISTA,MEDIA,False,True,CANDIDATA A REVISAR,123.28,123.28,133.98,101.89,abierta,,,,,,,
+NVDA|BOS_BAJISTA|BAJISTA|2026-12-16,2026-12-18T01:02,2026-12-16,NVDA,BOS_BAJISTA,BAJISTA,MEDIA,False,True,CANDIDATA A REVISAR,123.28,123.28,133.98,101.89,abierta,2026-12-17,-5.6937,,,,,
