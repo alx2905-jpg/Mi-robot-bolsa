@@ -20,6 +20,7 @@ from selector_opciones import (
     seleccionar_top5_contratos,
 )
 from vista_backtest import renderizar_pestana_backtest
+from vista_alertas import renderizar_pestana_alertas
 from vista_glosario import renderizar_pestana_glosario
 from datos_mercado import (
     cargar_cadena_cacheada,
@@ -341,13 +342,14 @@ if bot_activo:
 # ==============================================================================
 # 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
 # ==============================================================================
-t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest, t_glosario = st.tabs([
+t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest, t_alertas, t_glosario = st.tabs([
     "📊 TradingView & Técnico",
     "🧠 Agente IA",
     "🎯 Payoff & Campana IA",
     "📈 Cadena Opciones (CALL / PUT)",
     f"🏢 Informe Fundamental ({ticker})",
     "🧪 Backtest",
+    "🔔 Alertas y validación",
     "📖 Glosario",
 ])
 
@@ -814,7 +816,11 @@ with t_reporte:
 with t_backtest:
     renderizar_pestana_backtest(ticker)
 
-# --- TAB 7: GLOSARIO ---
+# --- TAB 7: ALERTAS Y VALIDACIÓN ---
+with t_alertas:
+    renderizar_pestana_alertas(ticker, df_diario, est_smc, capital_cuenta, riesgo_operacion_pct)
+
+# --- TAB 8: GLOSARIO ---
 with t_glosario:
     renderizar_pestana_glosario()
 

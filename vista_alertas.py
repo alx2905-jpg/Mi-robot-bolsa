@@ -1,0 +1,77 @@
+"""Pestaña «Alertas y validación»: plan de la acción actual + evidencia acumulada de las alertas del radar."""
+import pandas as pd
+import streamlit as st
+
+import alertas
+import registro_validacion as rv
+
+COLOR_VEREDICTO = {"ventaja": "success", "peor que la base": "error",
+                   "no distinguible de azar": "info", "insuficiente (n<30)": "warning"}
+
+
+def _mostrar_veredicto(res: dict) -> None:
+    v = res["veredicto"]
+    texto = (f"**Veredicto: {v}** · n={res['n']} · acierto {res['acierto']*100:.0f}% · retorno medio {res['ret_medio']:+.2f}% "
+             f"· base {res['base']:+.2f}% · exceso {res['exceso']:+.2f}% (t={res['t']:.2f})"
+             if res["n"] else "**Veredicto: insuficiente (n<30)** · aún no hay alertas cerradas.")
+    getattr(st, COLOR_VEREDICTO.get(v, "info"))(texto)
+
+
+def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: dict, capital: float, riesgo_pct: float):
+    st.subheader(f"Plan de operación — {ticker}")
+    cand = alertas.evento_candidato(est_smc)
+    if cand is None:
+        st.info("Ahora mismo no hay un evento estructural con dirección (CHoCH, BOS, barrido CRT o ruptura). "
+                "Sin evento no hay plan: esperar también es una decisión.")
+    else:
+        plan = alertas.plan_operacion(df_diario, cand["direccion"], est_smc["soporte_clave"], est_smc["resistencia_clave"],
+                                      capital, riesgo_pct)
+        st.markdown(f"**{cand['evento']}** · dirección **{cand['direccion']}**" + (" · confluencia SMC+CRT" if cand["confluencia"] else ""))
+        if plan["stop"] is None:
+            st.warning(f"No se pudo calcular el plan: {plan['motivo']}.")
+        else:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Entrada (último cierre)", f"${plan['entrada']}")
+            c2.metric("Stop", f"${plan['stop']}")
+            c3.metric("Objetivo", f"${plan['objetivo']}", f"R:R {plan['rr']}")
+            c4.metric("Tamaño", f"{plan['acciones']} acc", f"riesgo ${plan['riesgo_usd']:,.0f}")
+            st.caption(f"Objetivo: {plan.get('origen_objetivo', '')}. Posición ${plan['posicion_usd']:,.0f} de un capital de ${capital:,.0f} "
+                       f"con riesgo máximo {riesgo_pct}% por operación.")
+            if not plan["valido"]:
+                st.warning(f"Plan no válido: {plan['motivo']}.")
+        with st.spinner("Revisando contexto de mercado…"):
+            ctx = _contexto()
+            dias = alertas.dias_a_earnings(ticker)
+        veredicto, notas = alertas.evaluar_veredicto(cand["direccion"], plan, ctx, dias)
+        (st.success if veredicto == "CANDIDATA A REVISAR" else st.info)(
+            f"**{veredicto}** · SPY {ctx['spy'].lower()} · VIX {ctx['vix'] if ctx['vix'] is not None else 'N/D'}"
+            + (f" · earnings en {dias} día(s)" if dias is not None else "")
+            + (("\n\nReparos: " + "; ".join(notas)) if notas else ""))
+        st.caption("Es una ayuda para revisar, no una orden de compra o venta. Confirme siempre con su propio análisis.")
+
+    st.divider()
+    st.subheader("Evidencia hacia adelante (alertas reales del radar)")
+    log = rv.cargar()
+    res = rv.resumen(log)
+    _mostrar_veredicto(res)
+    st.caption(f"Alertas abiertas (aún sin resultado a 5 sesiones): {res['abiertas']}. "
+               "Se considera evidencia solo con 30 o más alertas cerradas.")
+    if res["por_evento"]:
+        filas = [{"evento": k, "n": v["n"], "acierto %": round(v["acierto"] * 100, 0), "retorno medio %": round(v["ret_medio"], 2),
+                  "exceso %": round(v["exceso"], 2), "veredicto": v["veredicto"]} for k, v in res["por_evento"].items()]
+        st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
+    if log.empty:
+        st.info("Todavía no hay alertas registradas. El radar las guarda en `datos/registro_alertas.csv` cuando detecta una nueva.")
+    else:
+        cols = ["fecha_senal", "ticker", "evento", "direccion", "veredicto", "entrada", "stop", "objetivo",
+                "estado", "ret_1d", "ret_3d", "ret_5d", "r_multiple"]
+        st.dataframe(log.sort_values("fecha_senal", ascending=False)[cols], use_container_width=True, hide_index=True)
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _contexto() -> dict:
+    import yfinance as yf
+
+    def bajar(t):
+        return yf.Ticker(t).history(period="1y", interval="1d", auto_adjust=True).dropna(subset=["Close"])
+    return alertas.obtener_contexto(bajar)

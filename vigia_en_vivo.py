@@ -17,9 +17,25 @@ from agente_estructura import AgenteEstructuraMercado, hay_vela_en_formacion
 from agente_vigia import AgenteVigíaComparador
 from registro import logger
 from indicadores import rsi_wilder
+import alertas
+import registro_validacion as rv
 
 ANOS_HISTORIA = 12
 MAX_CARACTERES_WHATSAPP = 1500
+
+
+def _numero_env(nombre: str, defecto: float) -> float:
+    """Lee un número de una variable de entorno; vacío o inválido -> valor por defecto."""
+    try:
+        v = os.environ.get(nombre, "").strip()
+        return float(v) if v else defecto
+    except ValueError:
+        return defecto
+
+
+def debe_enviar_resumen() -> bool:
+    """El resumen completo sale solo en la franja de apertura o en ejecución manual; el resto del día solo avisa si hay alerta nueva."""
+    return os.environ.get("ENVIAR_RESUMEN", "") == "1" or os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch"
 
 
 def cargar_watchlist_dinamica() -> list[str]:
@@ -107,6 +123,11 @@ def ejecutar_barrido_autonomo():
     print(f"Vigilando: {watchlist}")
     arqueologo, vigia, experto = AgenteArqueologo(), AgenteVigíaComparador(), AgenteEstructuraMercado()
     lineas = ["OPTIONBOT PRO - RADAR", f"{datetime.now().strftime('%d/%m/%Y %H:%M')} | {', '.join(watchlist)}\n"]
+    capital = _numero_env("CAPITAL_USD", 5000.0)
+    riesgo_pct = _numero_env("RIESGO_PCT", 2.0)
+    estado = alertas.podar_estado(alertas.cargar_estado(), datetime.now().date())
+    contexto: dict | None = None
+    alertas_nuevas: list[dict] = []
 
     for ticker in watchlist:
         try:
@@ -123,6 +144,16 @@ def ejecutar_barrido_autonomo():
             logger.warning("radar %s (técnico): %s: %s", ticker, type(e).__name__, e)
             lineas.append(f"* {ticker}: error en datos técnicos ({type(e).__name__}: {str(e)[:60]})\n")
             continue
+
+        try:   # agente de alertas: determinístico, nunca debe romper el resto del radar
+            if alertas.evento_candidato(est) is not None:
+                if contexto is None:
+                    contexto = alertas.obtener_contexto(descargar_diario)
+                nueva = alertas.procesar_ticker(ticker, df, est, estado, contexto, capital, riesgo_pct)
+                if nueva:
+                    alertas_nuevas.append(nueva)
+        except Exception as e:
+            logger.warning("radar %s (alertas): %s: %s", ticker, type(e).__name__, e)
 
         bloque_ia = ""
         try:
@@ -155,7 +186,25 @@ def ejecutar_barrido_autonomo():
 
     mensaje = "\n".join(lineas)
     print(mensaje)
-    enviar_whatsapp(mensaje)
+
+    # Memoria: registrar alertas nuevas, completar resultados de las anteriores y guardar el estado
+    try:
+        for a in alertas_nuevas:
+            rv.registrar(a["fila"])
+        rv.actualizar(descargar_diario)
+        alertas.guardar_estado(estado)
+        resumen = rv.resumen()
+    except Exception as e:
+        logger.warning("radar (memoria): %s: %s", type(e).__name__, e)
+        resumen = None
+
+    if alertas_nuevas:
+        cuerpo = "\n\n".join(a["mensaje"] for a in alertas_nuevas)
+        enviar_whatsapp(f"ALERTAS NUEVAS ({len(alertas_nuevas)})\n\n{cuerpo}\n\n{alertas.pie_evidencia(resumen)}")
+    else:
+        print("Sin alertas nuevas.")
+    if debe_enviar_resumen():
+        enviar_whatsapp(mensaje)
 
 
 if __name__ == "__main__":
