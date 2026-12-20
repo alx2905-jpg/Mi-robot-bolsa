@@ -1,0 +1,64 @@
+name: Backtest de canasta (manual)
+
+# Corre el backtest de varios activos juntos para saber QUÉ señales tienen ventaja antes de esperar meses
+# de alertas reales. Se lanza a mano: Actions -> Backtest de canasta -> Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      tickers:
+        description: 'Tickers separados por coma'
+        required: true
+        default: 'NVDA,AAPL,MSFT,AMZN,META,TSLA,MELI,NU,SPY,QQQ,JPM,DIS'
+      anos:
+        description: 'Años de historia'
+        required: true
+        default: '8'
+      costo_bps:
+        description: 'Costo por operación (pb)'
+        required: true
+        default: '5'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backtest-canasta
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Ejecutar backtest de canasta
+        env:
+          TICKERS: ${{ github.event.inputs.tickers }}
+          ANOS: ${{ github.event.inputs.anos }}
+          COSTO: ${{ github.event.inputs.costo_bps }}
+        run: |
+          mkdir -p datos
+          python backtest.py --canasta --anos "$ANOS" --costo-bps "$COSTO" --csv datos/backtest_canasta.csv ${TICKERS//,/ } | tee salida.txt
+          {
+            echo '### Backtest de canasta'
+            echo '```'
+            cat salida.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Guardar resultado en el repositorio
+        run: |
+          git config user.name "optionbot-radar"
+          git config user.email "radar@users.noreply.github.com"
+          git add datos/backtest_canasta.csv
+          if git diff --cached --quiet; then
+            echo "Sin cambios."
+          else
+            git commit -m "Backtest de canasta: actualiza resultados [skip ci]"
+            git pull --rebase
+            git push
+          fi
