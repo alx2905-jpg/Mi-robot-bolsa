@@ -50,6 +50,7 @@ def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: di
         st.caption("Es una ayuda para revisar, no una orden de compra o venta. Confirme siempre con su propio análisis.")
 
     st.divider()
+    _mostrar_canasta()
     st.subheader("Evidencia hacia adelante (alertas reales del radar)")
     log = rv.cargar()
     res = rv.resumen(log)
@@ -66,6 +67,30 @@ def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: di
         cols = ["fecha_senal", "ticker", "evento", "direccion", "veredicto", "entrada", "stop", "objetivo",
                 "estado", "ret_1d", "ret_3d", "ret_5d", "r_multiple"]
         st.dataframe(log.sort_values("fecha_senal", ascending=False)[cols], use_container_width=True, hide_index=True)
+
+
+def _mostrar_canasta() -> None:
+    from pathlib import Path
+    ruta = Path(rv.DIRECTORIO_DATOS) / "backtest_canasta.csv"
+    st.subheader("Backtest de canasta (varios activos juntos)")
+    if not ruta.exists():
+        st.info("Aún no hay resultados. En GitHub: Actions → *Backtest de canasta (manual)* → Run workflow.")
+        return
+    try:
+        res = pd.read_csv(ruta)
+    except Exception as e:
+        st.warning(f"No se pudo leer el resultado: {e}")
+        return
+    h = st.selectbox("Horizonte (días):", sorted(res["horizonte"].unique()), index=min(2, res["horizonte"].nunique() - 1),
+                     key="canasta_h")
+    v = res[res["horizonte"] == h].copy()
+    for c in ("acierto", "ret_medio", "ret_base", "exceso"):
+        v[c] = (v[c] * 100).round(2)
+    v["t_vs_base"] = v["t_vs_base"].round(2)
+    st.dataframe(v.drop(columns="horizonte"), use_container_width=True, hide_index=True)
+    st.caption("Una señal solo merece confianza si dice «ventaja», con n ≥ 30 y exceso positivo en 3 o más activos. "
+               "Los porcentajes están en %. El t real es algo menor porque los activos se mueven juntos.")
+    st.divider()
 
 
 @st.cache_data(ttl=900, show_spinner=False)

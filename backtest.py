@@ -105,33 +105,55 @@ class Resumen:
     veredicto: str
 
 
+def _trades_grupo(idx: list[int], direcciones: dict[int, int], fwd: pd.DataFrame, costo: float, h: int,
+                  sin_solape: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """Retorno neto de cada operación y su base propia (misma dirección, deriva media del activo, mismo costo)."""
+    base_larga = fwd[h].dropna()
+    ids = _sin_solape(idx, h) if sin_solape else sorted(idx)
+    validos = [i for i in ids if not np.isnan(fwd[h].iloc[i])]
+    if not validos:
+        return np.array([]), np.array([])
+    dirs = np.array([direcciones[i] for i in validos], dtype=float)
+    r = np.array([direcciones[i] * fwd[h].iloc[i] - costo for i in validos])
+    # Línea base honesta: lo que ganaría operar las MISMAS direcciones en días cualesquiera (long: +deriva,
+    # corto: -deriva). Con el signo medio de todo el grupo se inflaba la "ventaja" en activos con tendencia.
+    base_i = dirs * float(base_larga.mean()) - costo
+    return r, base_i
+
+
+def _veredicto(r: np.ndarray, base_i: np.ndarray) -> tuple[float, str]:
+    t = _t_stat(r - base_i, 0.0)          # exceso por operación frente a su propia base
+    if len(r) < MIN_N:
+        return t, "insuficiente (n<30)"
+    if np.isnan(t) or abs(t) < 2:
+        return t, "no distinguible de azar"
+    return t, ("ventaja" if r.mean() > base_i.mean() else "peor que la base")
+
+
 def evaluar_grupo(nombre: str, idx: list[int], direcciones: dict[int, int], fwd: pd.DataFrame,
                   costo: float, sin_solape: bool = True) -> list[Resumen]:
     res = []
     for h in HORIZONTES:
-        base_larga = fwd[h].dropna()
-        ids = _sin_solape(idx, h) if sin_solape else sorted(idx)
-        validos = [i for i in ids if not np.isnan(fwd[h].iloc[i])]
-        if not validos:
+        r, base_i = _trades_grupo(idx, direcciones, fwd, costo, h, sin_solape)
+        if len(r) == 0:
             continue
-        dirs = np.array([direcciones[i] for i in validos], dtype=float)
-        r = np.array([direcciones[i] * fwd[h].iloc[i] - costo for i in validos])
-        # Línea base honesta: lo que ganaría operar las MISMAS direcciones en días cualesquiera, es decir, la
-        # deriva media del activo según la dirección de cada operación (long: +deriva, corto: -deriva).
-        # En un grupo mixto (mitad largos, mitad cortos) la base se compensa; antes se usaba el signo medio
-        # completo y eso inflaba la "ventaja" en activos con tendencia (p. ej. AAPL subiendo).
-        base_i = dirs * float(base_larga.mean()) - costo
         ret_base = float(base_i.mean())
-        t = _t_stat(r - base_i, 0.0)          # exceso por operación frente a su propia base
-        if len(r) < MIN_N:
-            v = "insuficiente (n<30)"
-        elif abs(t) < 2:
-            v = "no distinguible de azar"
-        else:
-            v = "ventaja" if r.mean() > ret_base else "peor que la base"
+        t, v = _veredicto(r, base_i)
         res.append(Resumen(nombre, h, len(r), float((r > 0).mean()), float(r.mean()), float(np.median(r)),
                            ret_base, float(r.mean() - ret_base), t, v))
     return res
+
+
+def _grupos(senales: pd.DataFrame) -> dict[str, list[int]]:
+    grupos: dict[str, list[int]] = {}
+    for ev, g in senales.groupby("evento"):
+        grupos[ev] = list(g["i"])
+    grupos["TODAS (cualquier señal)"] = list(senales["i"])
+    grupos["CONFLUENCIA SMC+CRT"] = list(senales.loc[senales["confluencia"], "i"])
+    grupos["con volumen confirmado"] = list(senales.loc[senales["vol_confirmado"], "i"])
+    grupos["ALCISTAS"] = list(senales.loc[senales["direccion"] == 1, "i"])
+    grupos["BAJISTAS"] = list(senales.loc[senales["direccion"] == -1, "i"])
+    return grupos
 
 
 def backtest_estructura(df: pd.DataFrame, ticker: str = "", costo_bps: float = 5.0,
@@ -143,20 +165,54 @@ def backtest_estructura(df: pd.DataFrame, ticker: str = "", costo_bps: float = 5
     costo = costo_bps / 10_000.0
     dirs = dict(zip(senales["i"], senales["direccion"]))
 
-    grupos: dict[str, list[int]] = {}
-    for ev, g in senales.groupby("evento"):
-        grupos[ev] = list(g["i"])
-    grupos["TODAS (cualquier señal)"] = list(senales["i"])
-    grupos["CONFLUENCIA SMC+CRT"] = list(senales.loc[senales["confluencia"], "i"])
-    grupos["con volumen confirmado"] = list(senales.loc[senales["vol_confirmado"], "i"])
-    grupos["ALCISTAS"] = list(senales.loc[senales["direccion"] == 1, "i"])
-    grupos["BAJISTAS"] = list(senales.loc[senales["direccion"] == -1, "i"])
+    grupos = _grupos(senales)
 
     filas = []
     for nombre, idx in grupos.items():
         if idx:
             filas += [r.__dict__ for r in evaluar_grupo(nombre, idx, dirs, fwd, costo, sin_solape)]
     return pd.DataFrame(filas)
+
+
+# ---------------------------------------------------------------- canasta (varios activos juntos)
+META_TICKERS = 3
+
+
+def backtest_canasta(dfs: dict[str, pd.DataFrame], costo_bps: float = 5.0, sin_solape: bool = True) -> pd.DataFrame:
+    """Junta las operaciones de varios activos para tener n suficiente. Cada operación se compara con la base
+    de SU activo; el t se calcula sobre el exceso de todas las operaciones juntas.
+
+    Un grupo solo se llama «ventaja» si además el exceso es positivo en al menos META_TICKERS activos
+    (para que no dependa de un solo valor). Aviso: las operaciones de distintos activos en las mismas fechas
+    están correlacionadas con el mercado, así que el t real es algo menor que el mostrado."""
+    costo = costo_bps / 10_000.0
+    acum: dict[tuple[str, int], list[tuple[str, np.ndarray, np.ndarray]]] = {}
+    for tk, df in dfs.items():
+        if len(df) < CALENTAMIENTO + 20:
+            continue
+        senales = generar_senales(df, tk)
+        if senales.empty:
+            continue
+        fwd = retornos_adelante(df)
+        dirs = dict(zip(senales["i"], senales["direccion"]))
+        for nombre, idx in _grupos(senales).items():
+            for h in HORIZONTES:
+                r, b = _trades_grupo(idx, dirs, fwd, costo, h, sin_solape)
+                if len(r):
+                    acum.setdefault((nombre, h), []).append((tk, r, b))
+    filas = []
+    for (nombre, h), partes in acum.items():
+        r = np.concatenate([p[1] for p in partes])
+        b = np.concatenate([p[2] for p in partes])
+        t, v = _veredicto(r, b)
+        pos = sum(1 for _, rr, bb in partes if len(rr) >= 5 and (rr - bb).mean() > 0)
+        con_datos = sum(1 for _, rr, _b in partes if len(rr) >= 5)
+        if v == "ventaja" and pos < META_TICKERS:
+            v = f"ventaja solo en {pos} activo(s): no se repite"
+        filas.append({"grupo": nombre, "horizonte": h, "n": len(r), "activos": con_datos, "activos_con_exceso": pos,
+                      "acierto": float((r > 0).mean()), "ret_medio": float(r.mean()), "ret_base": float(b.mean()),
+                      "exceso": float(r.mean() - b.mean()), "t_vs_base": t, "veredicto": v})
+    return pd.DataFrame(filas).sort_values(["grupo", "horizonte"]).reset_index(drop=True) if filas else pd.DataFrame()
 
 
 # ---------------------------------------------------------------- modelo (walk-forward)
@@ -229,6 +285,8 @@ def formatear(df: pd.DataFrame) -> pd.DataFrame:
     f = df.copy()
     f["acierto"] = (f["acierto"] * 100).round(1).astype(str) + "%"
     for col in ("ret_medio", "ret_mediano", "ret_base", "exceso"):
+        if col not in f:
+            continue
         f[col] = (f[col] * 100).round(2).astype(str) + "%"
     f["t_vs_base"] = f["t_vs_base"].round(2).astype(object).where(f["t_vs_base"].notna(), "—")
     return f.rename(columns={"horizonte": "h(d)", "ret_medio": "ret medio", "ret_mediano": "ret mediano",
@@ -243,9 +301,29 @@ def main(argv=None):
     ap.add_argument("--con-solape", action="store_true", help="no filtra señales solapadas (infla n)")
     ap.add_argument("--modelo", action="store_true", help="incluye walk-forward del modelo de probabilidad")
     ap.add_argument("--csv", default="", help="guarda el resumen en este CSV")
+    ap.add_argument("--canasta", action="store_true", help="junta todos los tickers en un solo backtest (n mayor)")
     a = ap.parse_args(argv)
 
     pd.set_option("display.width", 200, "display.max_columns", 20, "display.max_rows", 200)
+    if a.canasta:
+        dfs = {}
+        for t in a.tickers:
+            try:
+                dfs[t.upper()] = descargar(t.upper(), a.anos)
+            except Exception as e:
+                print(f"{t}: no se pudo descargar ({type(e).__name__})")
+        res = backtest_canasta(dfs, a.costo_bps, sin_solape=not a.con_solape)
+        if res.empty:
+            print("Sin señales en la canasta.")
+            return 0
+        print(f"\n===== CANASTA: {', '.join(dfs)} | {a.anos} años | costo {a.costo_bps:g} pb =====")
+        print(formatear(res).to_string(index=False))
+        if a.csv:
+            res.to_csv(a.csv, index=False)
+            print(f"\nGuardado: {a.csv}")
+        print("\nNota: resultados históricos; no garantizan resultados futuros.")
+        return 0
+
     todos = []
     for t in a.tickers:
         t = t.upper()
