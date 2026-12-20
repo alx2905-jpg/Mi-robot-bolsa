@@ -51,6 +51,7 @@ def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: di
 
     st.divider()
     _mostrar_canasta()
+    _mostrar_laboratorio()
     st.subheader("Evidencia hacia adelante (alertas reales del radar)")
     log = rv.cargar()
     res = rv.resumen(log)
@@ -90,6 +91,29 @@ def _mostrar_canasta() -> None:
     st.dataframe(v.drop(columns="horizonte"), use_container_width=True, hide_index=True)
     st.caption("Una señal solo merece confianza si dice «ventaja», con n ≥ 30 y exceso positivo en 3 o más activos. "
                "Los porcentajes están en %. El t real es algo menor porque los activos se mueven juntos.")
+    st.divider()
+
+
+def _mostrar_laboratorio() -> None:
+    from pathlib import Path
+    ruta = Path(rv.DIRECTORIO_DATOS) / "laboratorio.csv"
+    st.subheader("Laboratorio de hipótesis (con validación fuera de muestra)")
+    if not ruta.exists():
+        st.info("Aún no hay resultados. En GitHub: Actions → *Laboratorio de hipótesis (manual)* → Run workflow.")
+        return
+    try:
+        res = pd.read_csv(ruta)
+    except Exception as e:
+        st.warning(f"No se pudo leer el resultado: {e}")
+        return
+    val = res[res["tramo"] == "validación"].copy()
+    for c in ("acierto", "ret_medio", "ret_base", "exceso"):
+        val[c] = (val[c] * 100).round(2)
+    val["t"] = val["t"].round(2)
+    st.caption("Tramo de VALIDACIÓN (los años más recientes, que no se usaron para elegir las reglas). "
+               "Solo cuenta «SUPERA la validación». Porcentajes en %.")
+    st.dataframe(val[["hipotesis", "horizonte", "n", "activos", "activos_con_exceso", "acierto", "ret_medio", "ret_base",
+                      "exceso", "t", "veredicto"]], use_container_width=True, hide_index=True)
     st.divider()
 
 
