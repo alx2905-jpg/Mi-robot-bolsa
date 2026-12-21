@@ -17,13 +17,16 @@ import pandas as pd
 
 import alertas
 from agente_estructura import _atr, agrupar_niveles, detectar_pivotes
-from indicadores import rsi_wilder
+from indicadores import adx_wilder, rsi_wilder
 from registro import logger
 
 MIN_VELAS = 60
 VENTANA_ANALISIS = 250           # velas D1 que se consideran (≈ 1 año)
 RR_MINIMO = 2.0
 STOP_ATR = 1.5
+UMBRAL_COMPRA = 3             # puntaje de confluencias mínimo para COMPRAR
+UMBRAL_VENTA = -2
+ADX_TENDENCIA = 25.0
 
 COLOR_VEREDICTO = {"COMPRAR": "#00b87a", "VENDER / REDUCIR": "#e0364f", "ESPERAR": "#e6a100"}
 
@@ -49,6 +52,97 @@ def _rr(entrada: float, stop: float, objetivo: float | None) -> float | None:
     if objetivo is None or riesgo <= 0:
         return None
     return round(abs(objetivo - entrada) / riesgo, 2)
+
+
+
+# --------------------------------------------------------- confluencias técnicas
+def _tendencia_semanal(d: pd.DataFrame) -> str:
+    w = d["Close"].astype(float).resample("W").last().dropna()
+    if len(w) < 12:
+        return "N/D"
+    p, s10 = float(w.iloc[-1]), float(w.rolling(10).mean().iloc[-1])
+    s30 = float(w.rolling(30).mean().iloc[-1]) if len(w) >= 30 else float("nan")
+    if p > s10 and (np.isnan(s30) or s10 > s30):
+        return "ALCISTA"
+    if p < s10 and (np.isnan(s30) or p < s30):
+        return "BAJISTA"
+    return "MIXTA"
+
+
+def _estructura_hh_hl(sh: list[dict], sl: list[dict]) -> str:
+    if len(sh) < 2 or len(sl) < 2:
+        return "N/D"
+    hh, hl = sh[-1]["precio"] > sh[-2]["precio"], sl[-1]["precio"] > sl[-2]["precio"]
+    if hh and hl:
+        return "ALCISTA"
+    if not hh and not hl:
+        return "BAJISTA"
+    return "MIXTA"
+
+
+def _patron_vela(d: pd.DataFrame) -> tuple[str | None, int]:
+    """Patrón de la última vela cerrada: (nombre, +1 alcista / -1 bajista)."""
+    o, h, l, c = (float(d[k].iloc[-1]) for k in ("Open", "High", "Low", "Close"))
+    rango = h - l
+    if rango <= 0:
+        return None, 0
+    cuerpo = max(abs(c - o), 0.05 * rango)
+    inf, sup = min(o, c) - l, h - max(o, c)
+    if inf >= 2 * cuerpo and sup <= max(cuerpo, 0.15 * rango) and cuerpo <= 0.35 * rango:
+        return "martillo", 1
+    if sup >= 2 * cuerpo and inf <= max(cuerpo, 0.15 * rango) and cuerpo <= 0.35 * rango:
+        return "estrella fugaz", -1
+    if len(d) > 1:
+        po, pc = float(d["Open"].iloc[-2]), float(d["Close"].iloc[-2])
+        if pc < po and c > o and c >= po and o <= pc:
+            return "envolvente alcista", 1
+        if pc > po and c < o and c <= po and o >= pc:
+            return "envolvente bajista", -1
+    return None, 0
+
+
+def _divergencia_rsi(rsi: pd.Series, v: pd.DataFrame, sh: list[dict], sl: list[dict]) -> int:
+    """+1 divergencia alcista (precio hace mínimo más bajo y el RSI no), -1 bajista; solo si el último pivote es reciente."""
+    def val(p):
+        try:
+            return float(rsi.loc[v.index[p["idx"]]])
+        except Exception:
+            return float("nan")
+    n = len(v)
+    if len(sl) >= 2 and sl[-1]["idx"] >= n - 30 and sl[-1]["precio"] < sl[-2]["precio"] and val(sl[-1]) > val(sl[-2]) + 2:
+        return 1
+    if len(sh) >= 2 and sh[-1]["idx"] >= n - 30 and sh[-1]["precio"] > sh[-2]["precio"] and val(sh[-1]) < val(sh[-2]) - 2:
+        return -1
+    return 0
+
+
+def _niveles_fibonacci(v: pd.DataFrame, i_max: int) -> dict:
+    """Retrocesos 38.2 / 50 / 61.8 % del último tramo importante (caída desde el máximo o subida hasta él)."""
+    maximo = float(v["High"].iloc[i_max])
+    if i_max < len(v) - 5:                      # hubo caída desde el máximo: niveles del posible rebote
+        minimo = float(v["Low"].iloc[i_max:].min())
+        base = {f: round(minimo + f * (maximo - minimo), 2) for f in (0.382, 0.5, 0.618)}
+        return {"tramo": "caída desde el máximo", "niveles": base}
+    minimo = float(v["Low"].iloc[:i_max + 1].min())
+    return {"tramo": "subida hasta el máximo", "niveles": {f: round(maximo - f * (maximo - minimo), 2) for f in (0.382, 0.5, 0.618)}}
+
+
+def _etiquetar_confluencias(zonas: list[dict], atr: float, sma50: float, sma200: float, fib: dict) -> None:
+    for z in zonas:
+        tags = []
+        lo, hi = z["bajo"] - 0.25 * atr, z["alto"] + 0.25 * atr
+        for nombre, valor in (("SMA50", sma50), ("SMA200", sma200)):
+            if not np.isnan(valor) and lo <= valor <= hi:
+                tags.append(nombre)
+        for f, nivel in fib["niveles"].items():
+            if lo <= nivel <= hi:
+                tags.append(f"Fib {f * 100:.1f}%")
+        z["confluencias"] = tags
+        z["fuerza"] = "fuerte" if (z["toques"] >= 3 or (z["toques"] >= 2 and tags)) else ("media" if z["toques"] >= 2 or tags else "débil")
+
+
+def _f(nombre: str, valor: int, detalle: str) -> dict:
+    return {"factor": nombre, "valor": int(valor), "detalle": detalle}
 
 
 # ----------------------------------------------------------------- análisis
@@ -87,6 +181,17 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
     zonas_res, zonas_sup = agrupar_niveles(sh, tol), agrupar_niveles(sl, tol)
     resistencias = _zonas_cercanas(zonas_res, precio, True, atr)
     soportes = _zonas_cercanas(zonas_sup, precio, False, atr)
+    fib = _niveles_fibonacci(v, i_max)
+    _etiquetar_confluencias(resistencias + soportes, atr, sma50, sma200, fib)
+    semanal = _tendencia_semanal(d)
+    adx = float(adx_wilder(d).iloc[-1])
+    estructura = _estructura_hh_hl(sh, sl)
+    vela, vela_signo = _patron_vela(d)
+    diverg = _divergencia_rsi(rsi_wilder(c), v, sh, sl)
+    d20 = d.tail(21)
+    sube = d20["Close"].diff() > 0
+    vol_sube, vol_baja = float(d20["Volume"][sube].sum()), float(d20["Volume"][~sube & d20["Close"].diff().notna()].sum())
+    ratio_vol = vol_sube / vol_baja if vol_baja > 0 else float("inf")
     # soporte recién perdido: zona de pivotes bajos (2+ toques) que quedó por encima del precio tras cerrar debajo
     cierres_recientes = c.tail(6).values[:-1]
     perdido = None
@@ -129,9 +234,31 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
         esc_c = {"condicion": f"cierre diario < {gatillo_down}", "gatillo": gatillo_down,
                  "proxima_zona": [prox["bajo"], prox["alto"]] if prox else None}
 
+    # ---- puntaje de confluencias (cada factor suma +1 alcista, -1 bajista o 0 neutro)
+    cerca_soporte = bool(sup1) and (precio - sup1["alto"]) <= 1.0 * atr and precio >= sup1["bajo"]
+    cerca_resistencia = bool(resistencias) and (resistencias[0]["bajo"] - precio) <= 1.0 * atr
+    signo = {"ALCISTA": 1, "BAJISTA": -1}
+    spy = (contexto or {}).get("spy", "N/D")
+    factores = [
+        _f("Tendencia diaria (SMA50/200)", signo.get(tendencia, 0), tendencia.lower()),
+        _f("Tendencia semanal", signo.get(semanal, 0), semanal.lower()),
+        _f("Estructura (máximos y mínimos)", signo.get(estructura, 0), {"ALCISTA": "máximos y mínimos crecientes",
+           "BAJISTA": "máximos y mínimos decrecientes", "MIXTA": "mixta", "N/D": "pocos pivotes"}[estructura]),
+        _f("Fuerza de tendencia (ADX)", signo.get(tendencia, 0) if adx >= ADX_TENDENCIA else 0,
+           f"ADX {adx:.0f}: " + ("tendencia definida" if adx >= ADX_TENDENCIA else "sin tendencia clara" if adx < 20 else "tendencia débil")),
+        _f("Volumen (20 días)", 1 if ratio_vol >= 1.2 else -1 if ratio_vol <= 0.8 else 0,
+           f"volumen en días de subida / bajada = {ratio_vol:.2f}" if np.isfinite(ratio_vol) else "solo días de subida"),
+        _f("Divergencia del RSI", diverg, {1: "divergencia alcista", -1: "divergencia bajista", 0: "sin divergencia"}[diverg]),
+        _f("Vela de la última sesión", vela_signo, vela or "sin patrón"),
+        _f("Ubicación", 1 if cerca_soporte else -1 if cerca_resistencia else 0,
+           "cerca de soporte" if cerca_soporte else "cerca de resistencia" if cerca_resistencia else "en zona intermedia"),
+        _f("Mercado (SPY)", signo.get(spy, 0), spy.lower() if spy != "N/D" else "sin dato"),
+    ]
+    puntaje = sum(f["valor"] for f in factores)
+    conviccion = "alta" if abs(puntaje) >= 5 else "media" if abs(puntaje) >= 3 else "baja"
+
     # ---- veredicto por reglas
     razones: list[str] = []
-    cerca_soporte = bool(sup1) and (precio - sup1["alto"]) <= 1.0 * atr and precio >= sup1["bajo"]
     veredicto = "ESPERAR"
     if tendencia == "BAJISTA":
         razones.append(f"tendencia bajista: precio bajo SMA50 ({sma50:.2f})"
@@ -140,16 +267,22 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
     elif tendencia == "ALCISTA":
         razones.append(f"tendencia alcista: precio sobre SMA50 ({sma50:.2f})")
         if cerca_soporte and esc_b and (esc_b["rr"] or 0) >= RR_MINIMO:
-            veredicto = "COMPRAR"
-            razones.append(f"precio cerca de soporte ({sup1['bajo']}–{sup1['alto']}) con R:R {esc_b['rr']}")
+            if puntaje >= UMBRAL_COMPRA:
+                veredicto = "COMPRAR"
+                razones.append(f"precio cerca de soporte ({sup1['bajo']}–{sup1['alto']}) con R:R {esc_b['rr']} y puntaje {puntaje:+d} (mínimo {UMBRAL_COMPRA})")
+            else:
+                razones.append(f"cerca de soporte con R:R {esc_b['rr']}, pero el puntaje de confluencias ({puntaje:+d}) no llega a {UMBRAL_COMPRA}")
         else:
             razones.append("sin punto de entrada con buena relación riesgo/beneficio: esperar retroceso a soporte")
     else:
         razones.append("tendencia mixta (precio entre medias): sin ventaja clara de ninguna dirección")
 
     if perdido and tendencia != "ALCISTA":
-        veredicto = "VENDER / REDUCIR"
-        razones.append(f"el último cierre ({precio:.2f}) perdió el soporte {perdido['bajo']}–{perdido['alto']}")
+        if puntaje <= UMBRAL_VENTA:
+            veredicto = "VENDER / REDUCIR"
+            razones.append(f"el último cierre ({precio:.2f}) perdió el soporte {perdido['bajo']}–{perdido['alto']} y el puntaje es {puntaje:+d}")
+        else:
+            razones.append(f"perdió el soporte {perdido['bajo']}–{perdido['alto']}, pero las confluencias ({puntaje:+d}) no confirman la venta")
 
     if contexto and veredicto == "COMPRAR":
         if contexto.get("spy") == "BAJISTA":
@@ -162,6 +295,8 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
         razones.append(f"RSI {rsi:.0f}: sobreventa (puede rebotar, pero no es una señal de compra por sí sola)")
     elif rsi > 70:
         razones.append(f"RSI {rsi:.0f}: sobrecompra")
+    if semanal != "N/D" and tendencia in signo and semanal in signo and semanal != tendencia:
+        razones.append(f"marcos temporales en conflicto: diario {tendencia.lower()}, semanal {semanal.lower()}")
 
     return {
         "ok": True, "precio": round(precio, 2), "fecha": str(pd.Timestamp(d.index[-1]).date()), "atr": round(atr, 2),
@@ -171,6 +306,8 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
         "tendencia": tendencia, "resistencias": resistencias, "soportes": soportes, "gatillo_up": gatillo_up,
         "gatillo_down": gatillo_down, "escenario_a": esc_a, "escenario_b": esc_b, "escenario_c": esc_c,
         "veredicto": veredicto, "razones": razones, "contexto": contexto or {},
+        "puntaje": puntaje, "conviccion": conviccion, "factores": factores, "semanal": semanal, "adx": round(adx, 1),
+        "estructura": estructura, "fibonacci": fib,
     }
 
 
@@ -194,7 +331,8 @@ def redactar_con_ia(a: dict, ticker: str) -> str | None:
         from ai_brain import CerebroFinanciero
         datos = {k: a[k] for k in ("precio", "fecha", "var_1d", "tendencia", "sma50", "sma200", "rsi", "maximo",
                                    "caida_desde_maximo", "resistencias", "soportes", "escenario_a", "escenario_b",
-                                   "escenario_c", "veredicto", "razones", "contexto")}
+                                   "escenario_c", "veredicto", "razones", "contexto", "puntaje", "factores", "semanal",
+                                   "estructura", "adx")}
         prompt = (
             f"Eres un analista técnico prudente. Redacta en español (máx. 140 palabras) el análisis D1 de {ticker} "
             "usando SOLO los datos JSON de abajo. No inventes precios ni niveles; no cambies el veredicto; "
@@ -234,12 +372,18 @@ def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250):
         fig.add_shape(type="rect", xref="x", yref="y", x0=x0, x1=x1, y0=z["bajo"], y1=z["alto"],
                       fillcolor="rgba(239,83,80,0.28)", line=dict(width=0), layer="below")
         fig.add_annotation(x=x0, y=z["alto"], xanchor="left", yanchor="bottom", showarrow=False, font=dict(size=11, color="#ff8a8a"),
-                           text=f"Resistencia {z['bajo']}–{z['alto']}", row=1, col=1)
+                           text=f"Resistencia {z['bajo']}–{z['alto']}" + (f" ({', '.join(z['confluencias'])})" if z.get("confluencias") else ""),
+                           row=1, col=1)
     for z in a["soportes"]:
         fig.add_shape(type="rect", xref="x", yref="y", x0=x0, x1=x1, y0=z["bajo"], y1=z["alto"],
                       fillcolor="rgba(0,184,122,0.28)", line=dict(width=0), layer="below")
         fig.add_annotation(x=x0, y=z["bajo"], xanchor="left", yanchor="top", showarrow=False, font=dict(size=11, color="#5fe0b0"),
-                           text=f"Soporte {z['bajo']}–{z['alto']}", row=1, col=1)
+                           text=f"Soporte {z['bajo']}–{z['alto']}" + (f" ({', '.join(z['confluencias'])})" if z.get("confluencias") else ""),
+                           row=1, col=1)
+    for f, nivel in a.get("fibonacci", {}).get("niveles", {}).items():
+        fig.add_hline(y=nivel, line_dash="dot", line_color="rgba(160,170,190,0.45)", line_width=1, row=1, col=1,
+                      annotation_text=f"Fib {f * 100:.1f}%", annotation_position="bottom right",
+                      annotation_font=dict(size=9, color="#8a97ad"))
     if a["gatillo_up"]:
         fig.add_hline(y=a["gatillo_up"], line_dash="dot", line_color="#ffb300", row=1, col=1,
                       annotation_text=f"GATILLO {a['gatillo_up']}", annotation_position="top right", annotation_font_color="#ffb300")
@@ -273,7 +417,8 @@ def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250):
                        borderpad=6)
     fig.add_annotation(xref="paper", yref="paper", x=0.01, y=1.07, xanchor="left", showarrow=False, align="left",
                        text=(f"{ticker} · D1 · cierre {a['fecha']}: {a['precio']} USD · {a['caida_desde_maximo']:+.0f}% desde máx. · "
-                             f"tendencia {a['tendencia'].lower()} · RSI {a['rsi']:.0f}"), font=dict(size=12, color="#c9d3e3"))
+                             f"tendencia {a['tendencia'].lower()} (sem. {a['semanal'].lower()}) · RSI {a['rsi']:.0f} · "
+                             f"puntaje {a['puntaje']:+d} ({a['conviccion']})"), font=dict(size=12, color="#c9d3e3"))
     fig.update_layout(template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220", height=640,
                       xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=60, b=70),
                       legend=dict(orientation="h", y=-0.07),
@@ -303,6 +448,6 @@ def fila_registro(ticker: str, df: pd.DataFrame, a: dict, estado: dict, capital:
     alertas.marcar_avisada(estado, ticker, evento, direccion, fecha_senal, hoy)
     return {"id": alertas.clave_alerta(ticker, evento, direccion, fecha_senal),
             "fecha_alerta": pd.Timestamp.now().isoformat(timespec="minutes"), "fecha_senal": fecha_senal.isoformat(),
-            "ticker": ticker.upper(), "evento": evento, "direccion": direccion, "severidad": "ANALISTA",
+            "ticker": ticker.upper(), "evento": evento, "direccion": direccion, "severidad": f"puntaje {a.get('puntaje', 0):+d}",
             "confluencia": False, "plan_valido": plan["valido"], "veredicto": a["veredicto"], "precio_ref": plan["entrada"],
             "entrada": plan["entrada"], "stop": plan["stop"], "objetivo": plan["objetivo"]}
