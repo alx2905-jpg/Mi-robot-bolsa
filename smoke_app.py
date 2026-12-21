@@ -59,7 +59,18 @@ for e in at.exception: print("   EXC:", str(e.value)[:300]); print(str(e.stack_t
 print("   errores UI:", [e.value[:120] for e in at.error])
 print("   avisos:", [w.value[:100] for w in at.sidebar.warning] if hasattr(at.sidebar,'warning') else [])
 
+# Analista de gráfico: pulsar el botón y comprobar que dibuja y muestra el veredicto
+botones = [b for b in at.button if "Analizar" in str(b.label)]
+if not botones:
+    print("   no se encontró el botón del analista")
+else:
+    botones[0].click().run()
+    print("4) analista -> excepciones:", len(at.exception), "| veredicto en pantalla:",
+          any("Por qué este veredicto" in m.value for m in at.markdown))
+
 fallos = []
+if not botones: fallos.append("falta el botón del Analista de gráfico")
+elif not any("Por qué este veredicto" in m.value for m in at.markdown): fallos.append("el analista no mostró el veredicto")
 if at.exception: fallos.append("la app lanzó excepciones")
 if len(at.tabs) != 8: fallos.append(f"se esperaban 8 pestañas y hay {len(at.tabs)}")
 if at.error: fallos.append("la app muestra errores en pantalla")

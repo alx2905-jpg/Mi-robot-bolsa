@@ -62,13 +62,6 @@ def renderizar_analista(ticker: str, df_diario: pd.DataFrame) -> None:
         else:
             _tarjeta("C) Ruptura bajista", "#ff5470", ["Sin soporte claro que vigilar."])
 
-    st.markdown(f"**Confluencias técnicas · puntaje {a['puntaje']:+d} (convicción {a['conviccion']})**")
-    icono = {1: "🟢 alcista", -1: "🔴 bajista", 0: "⚪ neutro"}
-    st.dataframe(pd.DataFrame([{"factor": f["factor"], "lectura": icono[f["valor"]], "detalle": f["detalle"]} for f in a["factores"]]),
-                 use_container_width=True, hide_index=True)
-    zonas = [("Resistencia", z) for z in a["resistencias"]] + [("Soporte", z) for z in a["soportes"]]
-    st.caption("Zonas: " + " · ".join(f"{t} {z['bajo']}–{z['alto']} ({z['fuerza']}, {z['toques']} toque(s)"
-                                      + (f", {', '.join(z['confluencias'])}" if z.get("confluencias") else "") + ")" for t, z in zonas))
     st.markdown("**Por qué este veredicto**")
     st.markdown("\n".join(f"- {x}" for x in a["razones"]))
     if r["texto"]:

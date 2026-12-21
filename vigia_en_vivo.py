@@ -18,6 +18,7 @@ from agente_vigia import AgenteVigíaComparador
 from registro import logger
 from indicadores import rsi_wilder
 import alertas
+import analista_grafico
 import registro_validacion as rv
 
 ANOS_HISTORIA = 12
@@ -128,6 +129,7 @@ def ejecutar_barrido_autonomo():
     estado = alertas.podar_estado(alertas.cargar_estado(), datetime.now().date())
     contexto: dict | None = None
     alertas_nuevas: list[dict] = []
+    filas_analista: list[dict] = []
 
     for ticker in watchlist:
         try:
@@ -155,6 +157,20 @@ def ejecutar_barrido_autonomo():
         except Exception as e:
             logger.warning("radar %s (alertas): %s: %s", ticker, type(e).__name__, e)
 
+        linea_veredicto = ""
+        try:   # veredicto del analista de gráfico (por reglas): se muestra y, si es COMPRAR/VENDER, se registra para medirlo
+            an = analista_grafico.analizar(df, contexto)
+            if an.get("ok") and an["veredicto"] == "COMPRAR" and contexto is None:
+                contexto = alertas.obtener_contexto(descargar_diario)       # filtro SPY/VIX solo cuando importa
+                an = analista_grafico.analizar(df, contexto)
+            if an.get("ok"):
+                linea_veredicto = f"  Analista D1: {an['veredicto']} (tendencia {an['tendencia'].lower()})\n"
+                fila = analista_grafico.fila_registro(ticker, df, an, estado, capital, riesgo_pct)
+                if fila:
+                    filas_analista.append(fila)
+        except Exception as e:
+            logger.warning("radar %s (analista): %s: %s", ticker, type(e).__name__, e)
+
         bloque_ia = ""
         try:
             base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
@@ -181,6 +197,7 @@ def ejecutar_barrido_autonomo():
             f"  Estructura: {est['estado_estructura']} | Evento: {est['evento_smc']} ({est['severidad']})\n"
             f"  Niveles: S ${est['soporte_clave']} / R ${est['resistencia_clave']}\n"
             f"  Técnico: {pulso['senal']} | RSI {pulso['rsi']}\n"
+            + linea_veredicto
             + bloque_ia
         )
 
@@ -191,6 +208,8 @@ def ejecutar_barrido_autonomo():
     try:
         for a in alertas_nuevas:
             rv.registrar(a["fila"])
+        for fila in filas_analista:
+            rv.registrar(fila)
         rv.actualizar(descargar_diario)
         alertas.guardar_estado(estado)
         resumen = rv.resumen()
