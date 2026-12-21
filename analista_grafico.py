@@ -43,8 +43,16 @@ def _zonas_cercanas(zonas: list[dict], precio: float, arriba: bool, atr: float, 
     sel = [z for z in zonas if (z["nivel"] > precio if arriba else z["nivel"] < precio)]
     fuertes = [z for z in sel if z["toques"] >= 2]
     sel = fuertes if len(fuertes) >= n else sel                # primero las zonas con 2+ toques
-    sel = sorted(sel, key=lambda z: abs(z["nivel"] - precio))[:n]      # la más cercana primero
-    return [_zona(z, atr) for z in sel]
+    sel = sorted(sel, key=lambda z: abs(z["nivel"] - precio))      # la más cercana primero
+    out: list[dict] = []
+    for z in (_zona(z, atr) for z in sel):
+        previa = next((o for o in out if z["bajo"] <= o["alto"] and z["alto"] >= o["bajo"]), None)
+        if previa:                                                  # zonas que se solapan se funden en una sola
+            previa["bajo"], previa["alto"] = min(previa["bajo"], z["bajo"]), max(previa["alto"], z["alto"])
+            previa["toques"] += z["toques"]
+        elif len(out) < n:
+            out.append(z)
+    return out
 
 
 def _rr(entrada: float, stop: float, objetivo: float | None) -> float | None:
