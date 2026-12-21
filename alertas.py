@@ -7,7 +7,7 @@ Responsabilidades:
   4. Evaluar el contexto (tendencia de SPY, VIX, resultados trimestrales cercanos).
   5. Redactar un mensaje corto y honesto para WhatsApp.
 
-Nunca dice "compre": etiqueta CANDIDATA A REVISAR o SOLO INFORMATIVA. La decisión es de la persona.
+Nunca dice "compre": etiqueta PLAN CUMPLE REGLAS o SOLO INFORMATIVA (ninguna implica ventaja: los backtests no la encontraron). La decisión es de la persona.
 """
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from registro import logger
 DIRECTORIO_DATOS = Path(os.environ.get("DATOS_DIR", "datos"))
 ARCHIVO_ESTADO = "estado_alertas.json"
 
+VEREDICTO_OK = "PLAN CUMPLE REGLAS"          # antes "CANDIDATA A REVISAR": no sugiere ventaja demostrada
+VEREDICTO_OK_ANTIGUO = "CANDIDATA A REVISAR"
 ENFRIAMIENTO_DIAS = 5        # misma acción + evento + dirección: no se repite antes de estos días
 RETENCION_DIAS = 30          # el estado olvida avisos más viejos que esto
 ATR_STOP_MULT = 1.5          # stop por defecto = entrada ∓ 1.5·ATR
@@ -223,7 +225,7 @@ def obtener_contexto(descargar) -> dict:
 
 
 def evaluar_veredicto(direccion: str, plan: dict, contexto: dict, dias_earn: int | None) -> tuple[str, list[str]]:
-    """CANDIDATA A REVISAR solo si: plan válido, mercado a favor, VIX sin pánico y sin earnings inminentes."""
+    """PLAN CUMPLE REGLAS solo si: plan válido, mercado a favor, VIX sin pánico y sin earnings inminentes."""
     notas: list[str] = []
     ok = True
     if not plan.get("valido"):
@@ -243,7 +245,7 @@ def evaluar_veredicto(direccion: str, plan: dict, contexto: dict, dias_earn: int
     if dias_earn is not None and dias_earn <= DIAS_BLACKOUT_EARNINGS:
         ok = False
         notas.append(f"resultados trimestrales en {dias_earn} día(s)")
-    return ("CANDIDATA A REVISAR" if ok else "SOLO INFORMATIVA"), notas
+    return (VEREDICTO_OK if ok else "SOLO INFORMATIVA"), notas
 
 
 # ------------------------------------------------------------------ mensaje
@@ -268,10 +270,11 @@ def formatear_alerta(ticker: str, cand: dict, fecha_senal: date, plan: dict, con
 
 def pie_evidencia(resumen: dict | None) -> str:
     """Línea final con la evidencia real acumulada (honestidad por defecto)."""
+    base = "Backtest (20 activos, 12 años): sin ventaja demostrada en estas señales. "
     if not resumen or resumen.get("n", 0) == 0:
-        return "Evidencia: sin alertas cerradas aún. Esto NO es una recomendación."
-    return (f"Evidencia hacia adelante: {resumen['n']} alertas cerradas, veredicto «{resumen['veredicto']}». "
-            "No es una recomendación.")
+        return base + "Alertas reales cerradas: 0. NO es una recomendación."
+    return (base + f"Alertas reales cerradas: {resumen['n']}, veredicto «{resumen['veredicto']}». "
+            "NO es una recomendación.")
 
 
 # --------------------------------------------------------------- orquestador

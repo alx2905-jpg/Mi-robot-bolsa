@@ -43,7 +43,7 @@ def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: di
             ctx = _contexto()
             dias = alertas.dias_a_earnings(ticker)
         veredicto, notas = alertas.evaluar_veredicto(cand["direccion"], plan, ctx, dias)
-        (st.success if veredicto == "CANDIDATA A REVISAR" else st.info)(
+        (st.success if veredicto == alertas.VEREDICTO_OK else st.info)(
             f"**{veredicto}** · SPY {ctx['spy'].lower()} · VIX {ctx['vix'] if ctx['vix'] is not None else 'N/D'}"
             + (f" · earnings en {dias} día(s)" if dias is not None else "")
             + (("\n\nReparos: " + "; ".join(notas)) if notas else ""))

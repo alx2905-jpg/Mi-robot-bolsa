@@ -212,5 +212,5 @@ def resumen(df: pd.DataFrame | None = None, costo_bps: float = COSTO_BPS_DEFECTO
     total = _resumir(cerr, costo_bps / 1e4)
     total["abiertas"] = int((df["estado"].astype(str) != "cerrada").sum()) if len(df) else 0
     total["por_evento"] = {ev: _resumir(g, costo_bps / 1e4) for ev, g in cerr.groupby("evento")}
-    total["solo_candidatas"] = _resumir(cerr[cerr["veredicto"].astype(str) == "CANDIDATA A REVISAR"], costo_bps / 1e4)
+    total["solo_candidatas"] = _resumir(cerr[cerr["veredicto"].astype(str).isin(["PLAN CUMPLE REGLAS", "CANDIDATA A REVISAR"])], costo_bps / 1e4)
     return total
