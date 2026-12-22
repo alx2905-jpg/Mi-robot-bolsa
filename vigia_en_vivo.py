@@ -18,6 +18,8 @@ from agente_vigia import AgenteVigíaComparador
 from registro import logger
 from indicadores import rsi_wilder
 import alertas
+import analista_multimarco
+import fuentes_datos
 import analista_grafico
 import registro_validacion as rv
 
@@ -73,8 +75,8 @@ def enviar_whatsapp(mensaje: str) -> bool:
 
 
 def descargar_diario(ticker: str) -> pd.DataFrame:
-    df = yf.Ticker(ticker).history(period="1y", interval="1d", auto_adjust=True)
-    return df.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+    """Yahoo con respaldo opcional de Alpaca (si hay ALPACA_KEY_ID y ALPACA_SECRET_KEY)."""
+    return fuentes_datos.descargar_diario(ticker)
 
 
 def calcular_pulso_tecnico(df: pd.DataFrame) -> dict:
@@ -168,6 +170,18 @@ def ejecutar_barrido_autonomo():
                 fila = analista_grafico.fila_registro(ticker, df, an, estado, capital, riesgo_pct)
                 if fila:
                     filas_analista.append(fila)
+                if an["tendencia"] == "ALCISTA":     # el multi-marco solo puede dar entrada de compra con sesgo alcista: evita descargas inútiles
+                    if contexto is None:
+                        contexto = alertas.obtener_contexto(descargar_diario)
+                    res_mm = analista_multimarco.analizar_marcos(ticker, df, contexto)
+                    sint = analista_multimarco.sintetizar(res_mm)
+                    plan_mm = analista_multimarco.plan_entrada(res_mm, sint, capital, riesgo_pct)
+                    linea_veredicto += f"  Multi-marco: {sint['momento']}\n"
+                    fila_mm = analista_multimarco.fila_registro(ticker, df, sint, plan_mm, estado)
+                    if fila_mm:
+                        filas_analista.append(fila_mm)
+                        linea_veredicto += (f"  Plan: entrada ${plan_mm['entrada']} · stop ${plan_mm['stop']} · TP1 ${plan_mm['tp1']} "
+                                            f"· R:R {plan_mm['rr']} · {plan_mm['acciones']} acc\n")
         except Exception as e:
             logger.warning("radar %s (analista): %s: %s", ticker, type(e).__name__, e)
 

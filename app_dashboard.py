@@ -313,6 +313,8 @@ m5.metric("P(SUBE)", f"{prob_call*100:.1f}%", delta=f"Base {modelo_ia.get('tasa_
 m6.metric("P(BAJA)", f"{prob_put*100:.1f}%", delta=f"Base {modelo_ia.get('tasa_base', {}).get('BAJA', 0)*100:.0f}%", delta_color="off",
           help="Probabilidad del modelo de caer 2% o más en 5 días hábiles. Compárala con la base histórica (debajo).")
 m7.metric("RSI (14)", f"{rsi_actual:.1f}")
+st.caption("P(SUBE)/P(BAJA) vienen de un modelo estadístico sin ventaja demostrada en los backtests: úsalas solo como contexto. "
+           "La guía de entrada, stop y objetivos está en el analista de gráfico (arriba) y en «Alertas y validación».")
 m8.metric("ESTRUCTURA", est_smc["estado_estructura"].split(" ")[0])
 
 if not modelo_ia.get("valido"):

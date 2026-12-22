@@ -57,12 +57,16 @@ def test_analogos_se_reportan_como_k_de_n_y_sin_tesis_no_llama_a_gemini():
 @pytest.fixture
 def radar_listo(monkeypatch, precios, tmp_path):
     import alertas
+    import registro_validacion
     monkeypatch.setattr(alertas, "DIRECTORIO_DATOS", tmp_path)
+    monkeypatch.setattr(registro_validacion, "DIRECTORIO_DATOS", tmp_path)
     monkeypatch.setattr(alertas, "dias_a_earnings", lambda t, h=None: None)
     monkeypatch.setenv("ENVIAR_RESUMEN", "1")
     monkeypatch.setenv("CAPITAL_USD", "")      # vacío (variable de Actions sin definir) -> valor por defecto
     monkeypatch.setattr(radar, "descargar_diario", lambda t: precios)
     monkeypatch.setattr(radar, "obtener_pulso_premercado", lambda *a: "N/D")
+    monkeypatch.setattr(radar.analista_multimarco, "descargar_marco", lambda t, m: precios if m == "1d" else precios.iloc[0:0])   # sin red
+    monkeypatch.setattr(radar.analista_multimarco.analizar_marcos, "__defaults__", (radar.analista_multimarco.MARCOS, lambda t, m: precios.iloc[0:0]))
     monkeypatch.setattr(radar, "cargar_watchlist_dinamica", lambda: ["NU"])
     enviados = []
     monkeypatch.setattr(radar, "enviar_whatsapp", lambda m: enviados.append(m) or True)

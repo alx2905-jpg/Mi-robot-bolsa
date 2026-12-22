@@ -26,7 +26,6 @@ DIRECTORIO_DATOS = Path(os.environ.get("DATOS_DIR", "datos"))
 ARCHIVO_ESTADO = "estado_alertas.json"
 
 VEREDICTO_OK = "PLAN CUMPLE REGLAS"          # antes "CANDIDATA A REVISAR": no sugiere ventaja demostrada
-VEREDICTO_OK_ANTIGUO = "CANDIDATA A REVISAR"
 ENFRIAMIENTO_DIAS = 5        # misma acción + evento + dirección: no se repite antes de estos días
 RETENCION_DIAS = 30          # el estado olvida avisos más viejos que esto
 ATR_STOP_MULT = 1.5          # stop por defecto = entrada ∓ 1.5·ATR

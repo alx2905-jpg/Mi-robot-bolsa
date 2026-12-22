@@ -253,3 +253,23 @@ def evaluar_opciones(res: dict, sintesis: dict, dias_vencimiento: int, plan: dic
 def met_vol_pico() -> float:
     import metodologia
     return metodologia.VOL_PICO
+
+
+# ---------------------------------------------------------------- registro
+def fila_registro(ticker: str, df_diario: pd.DataFrame, sint: dict, plan: dict | None, estado: dict, hoy=None) -> dict | None:
+    """Fila para el registro hacia adelante cuando hay ENTRADA POSIBLE con plan válido (R:R ≥ 2) y no se repitió hace poco.
+    La validación posterior usa velas diarias: es una medición aproximada de entradas que se decidieron en marcos cortos."""
+    if not sint["momento"].startswith("ENTRADA") or not plan or not plan.get("valido"):
+        return None
+    evento, direccion = "MULTIMARCO_ENTRADA", "ALCISTA"
+    fecha_senal = alertas.fecha_ultima_vela_cerrada(df_diario)
+    nueva, _ = alertas.es_nueva(estado, ticker, evento, direccion, fecha_senal, hoy)
+    if not nueva:
+        return None
+    alertas.marcar_avisada(estado, ticker, evento, direccion, fecha_senal, hoy)
+    return {"id": alertas.clave_alerta(ticker, evento, direccion, fecha_senal),
+            "fecha_alerta": pd.Timestamp.now().isoformat(timespec="minutes"), "fecha_senal": fecha_senal.isoformat(),
+            "ticker": ticker.upper(), "evento": evento, "direccion": direccion,
+            "severidad": f"{sint['alineados']}/{sint['total']} marcos", "confluencia": False, "plan_valido": True,
+            "veredicto": "ENTRADA POSIBLE", "precio_ref": plan["entrada"], "entrada": plan["entrada"], "stop": plan["stop"],
+            "objetivo": plan["tp1"]}

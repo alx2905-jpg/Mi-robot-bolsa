@@ -33,20 +33,3 @@ def rsi_wilder(close: pd.Series, n: int = 14) -> pd.Series:
     return pd.Series(rsi, index=close.index)
 
 
-def adx_wilder(df: pd.DataFrame, n: int = 14) -> pd.Series:
-    """ADX de Wilder (fuerza de la tendencia, sin dirección). Menos de 20: rango; más de 25: tendencia definida."""
-    h, l, c = df["High"].to_numpy(float), df["Low"].to_numpy(float), df["Close"].to_numpy(float)
-    arriba, abajo = h[1:] - h[:-1], l[:-1] - l[1:]
-    mas = np.where((arriba > abajo) & (arriba > 0), arriba, 0.0)
-    menos = np.where((abajo > arriba) & (abajo > 0), abajo, 0.0)
-    tr = np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(l[1:] - c[:-1])))
-    tr_s, mas_s, menos_s = _rma(tr, n), _rma(mas, n), _rma(menos, n)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        di_mas, di_menos = 100 * mas_s / tr_s, 100 * menos_s / tr_s
-        dx = 100 * np.abs(di_mas - di_menos) / (di_mas + di_menos)
-    adx = np.full(len(df), np.nan)
-    valido = ~np.isnan(dx)
-    if valido.sum() >= n:
-        primero = int(np.flatnonzero(valido)[0])
-        adx[1 + primero:] = _rma(dx[primero:], n)
-    return pd.Series(adx, index=df.index)

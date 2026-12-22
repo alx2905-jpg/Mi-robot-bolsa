@@ -3,7 +3,6 @@
 Las llaves se leen de variables de entorno (GitHub Actions) y, si existen,
 de st.secrets (Streamlit Cloud). Importar este módulo NO requiere streamlit.
 """
-import json
 import os
 import time
 
@@ -118,20 +117,6 @@ class CerebroFinanciero:
 
         raise RuntimeError("No hay llaves válidas para GEMINI_API_KEY ni GROQ_API_KEY.")
 
-    def filtrar_noticias_rapido(self, titulares: list[str], ticker: str) -> dict:
-        """Clasifica titulares y devuelve un dict estructurado."""
-        lista = "\n".join(f"- {t}" for t in titulares)
-        prompt = (
-            f"Analiza los siguientes titulares recientes sobre {ticker}.\n"
-            "Devuelve ÚNICAMENTE un JSON válido con esta estructura exacta:\n"
-            '{"sentimiento_general": "ALCISTA | BAJISTA | NEUTRAL", '
-            '"puntaje_impacto": <entero de 1 a 10, intensidad del impacto sin signo>, '
-            '"catalizadores_clave": ["..."], "factores_riesgo_macro": ["..."], '
-            f'"resumen_ejecutivo": "Síntesis de 2 líneas sobre qué mueve hoy a {ticker}"}}\n\n'
-            f"Titulares:\n{lista}"
-        )
-        return json.loads(limpiar_json(self.filtrar_rapido(prompt)))
-
     # ------------------------------------------------------------- embeddings
     def obtener_embedding(self, texto: str) -> np.ndarray:
         """Vector de 768 dimensiones (normalizado) para medir similitud semántica."""
@@ -155,11 +140,3 @@ class CerebroFinanciero:
         v = np.array(r.embeddings[0].values, dtype=np.float32)
         n = np.linalg.norm(v)
         return v / n if n > 0 else v
-
-    @staticmethod
-    def calcular_similitud(vector_actual: np.ndarray, vector_historico: np.ndarray) -> float:
-        """Similitud coseno cruda en [-1, 1] (no se recorta ni se presenta como %)."""
-        na, nb = np.linalg.norm(vector_actual), np.linalg.norm(vector_historico)
-        if na == 0 or nb == 0:
-            return 0.0
-        return float(np.dot(vector_actual, vector_historico) / (na * nb))

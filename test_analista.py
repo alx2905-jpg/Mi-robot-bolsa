@@ -56,7 +56,6 @@ def test_figura_se_construye_y_lleva_veredicto_y_niveles():
     textos = " ".join(str(x.text) for x in fig.layout.annotations)
     assert "VEREDICTO" in textos and a["veredicto"] in textos
     assert len(fig.layout.shapes) >= len(a["resistencias"]) + len(a["soportes"])
-    assert "TEST" in ag.texto_reglas(a, "TEST")
 
 
 def test_figura_con_indice_con_zona_horaria():
@@ -86,26 +85,6 @@ def test_redactar_con_ia_sin_llaves_devuelve_none(monkeypatch):
 
 
 # ------------------------------------------------------------ confluencias
-def test_adx_alto_en_tendencia_y_bajo_en_rango():
-    from indicadores import adx_wilder
-    tend = _serie([(50, 200, 300)], ruido=0.003)
-    rng = np.random.default_rng(2)
-    c = 100 + rng.normal(0, 0.8, 300)                  # ruido sin dirección
-    lateral = pd.DataFrame({"Open": c, "High": c + 0.6, "Low": c - 0.6, "Close": c, "Volume": 1e6}, index=pd.bdate_range(end="2026-12-10", periods=300))
-    assert float(adx_wilder(tend).iloc[-1]) > 40
-    assert float(adx_wilder(lateral).iloc[-1]) < 25
-    assert adx_wilder(tend).iloc[:14].isna().all()
-    # contraste con una implementación independiente (pandas ewm de Wilder): deben coincidir de cerca
-    h, l, c = tend["High"], tend["Low"], tend["Close"]
-    up, dn = h.diff(), -l.diff()
-    mas, menos = up.where((up > dn) & (up > 0), 0.0), dn.where((dn > up) & (dn > 0), 0.0)
-    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
-    w = lambda x: x.ewm(alpha=1 / 14, adjust=False).mean()
-    dip, dim = 100 * w(mas) / w(tr), 100 * w(menos) / w(tr)
-    ref = w(100 * (dip - dim).abs() / (dip + dim))
-    assert abs(float(adx_wilder(tend).iloc[-1]) - float(ref.iloc[-1])) < 3.0
-
-
 def _vela(o, h, l, c, previa=(100, 101, 99, 100.5)):
     idx = pd.bdate_range(end="2026-12-10", periods=2)
     return pd.DataFrame({"Open": [previa[0], o], "High": [previa[1], h], "Low": [previa[2], l], "Close": [previa[3], c]}, index=idx)
@@ -165,3 +144,14 @@ def test_registro_guarda_el_puntaje():
     a = {**ag.analizar(df), "veredicto": "VENDER / REDUCIR"}
     f = ag.fila_registro("T", df, a, {"avisadas": {}}, 5000, 2, date(2026, 12, 11))
     assert f["severidad"].startswith("puntaje ")
+
+
+def test_zonas_solapadas_se_funden():
+    zonas = [{"nivel": 13.5, "precios": [13.4, 13.6], "toques": 2}, {"nivel": 13.2, "precios": [13.1, 13.3], "toques": 2},
+             {"nivel": 16.0, "precios": [15.9, 16.1], "toques": 2}]
+    out = ag._zonas_cercanas(zonas, 12.0, True, atr=0.4)
+    assert len(out) == 2
+    for i, a in enumerate(out):
+        for b in out[i + 1:]:
+            assert a["alto"] < b["bajo"] or b["alto"] < a["bajo"]
+    assert out[0]["toques"] == 4

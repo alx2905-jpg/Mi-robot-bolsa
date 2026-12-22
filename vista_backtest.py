@@ -20,27 +20,6 @@ def _layout(fig, titulo, alto):
     return fig
 
 
-def grafico_barras(res: pd.DataFrame, h: int) -> go.Figure:
-    """Retorno medio de cada señal vs. su línea base, con n y veredicto. Una barra por señal."""
-    d = res[res["horizonte"] == h].sort_values("ret_medio")
-    etiquetas = [f"{g}<br><sup>n={n} · acierto {a*100:.0f}%</sup>" for g, n, a in zip(d["grupo"], d["n"], d["acierto"])]
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        y=etiquetas, x=d["ret_medio"] * 100, orientation="h", name="Retorno medio de la señal",
-        marker_color=[COLOR_VEREDICTO.get(v, "#8aa0bd") for v in d["veredicto"]],
-        text=[f"{v*100:+.2f}%" for v in d["ret_medio"]], textposition="outside", cliponaxis=False,
-        hovertext=d["veredicto"], hoverinfo="text+x",
-    ))
-    fig.add_trace(go.Scatter(
-        y=etiquetas, x=d["ret_base"] * 100, mode="markers", name="Línea base (azar)",
-        marker=dict(symbol="diamond", size=11, color="#ffd23f", line=dict(color="#000", width=1)),
-    ))
-    fig.add_vline(x=0, line_color="#3a5570")
-    fig.update_xaxes(title="Retorno por operación (%)", gridcolor="#162236", ticksuffix="%")
-    _layout(fig, f"Retorno por señal vs. azar · horizonte {h}d (color = veredicto)", max(360, 62 * len(d) + 150))
-    fig.update_layout(margin=dict(l=10, r=70, t=50, b=70))
-    return fig
-
 
 def grafico_mapa(res: pd.DataFrame) -> go.Figure:
     """Mapa señal x horizonte con el exceso sobre la base; las celdas con n<30 se atenúan."""

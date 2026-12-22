@@ -60,7 +60,7 @@ Mantenimiento periódico:
 - Si el radar no puede usar la IA (cuota o fallo de API), igual envía la parte técnica y avisa.
 
 ## Alertas con memoria y validación hacia adelante
-- `alertas.py` (sin IA): detecta eventos (CHoCH, BOS, barrido CRT, ruptura), no repite la misma señal (memoria en `datos/estado_alertas.json`, enfriamiento de 5 días) y calcula el plan: entrada, stop, objetivo, R:R y tamaño según capital y riesgo. Etiqueta **CANDIDATA A REVISAR** solo si el plan es válido, SPY va a favor, VIX < 30 y no hay resultados trimestrales en 7 días; si no, **SOLO INFORMATIVA**.
+- `alertas.py` (sin IA): detecta eventos (CHoCH, BOS, barrido CRT, ruptura), no repite la misma señal (memoria en `datos/estado_alertas.json`, enfriamiento de 5 días) y calcula el plan: entrada, stop, objetivo, R:R y tamaño según capital y riesgo. Etiqueta **PLAN CUMPLE REGLAS** (no implica ventaja: los backtests no la encontraron) solo si el plan es válido, SPY va a favor, VIX < 30 y no hay resultados trimestrales en 7 días; si no, **SOLO INFORMATIVA**.
 - `registro_validacion.py`: guarda cada alerta en `datos/registro_alertas.csv` y días después anota qué pasó (entrada a la apertura siguiente, salida a 1/3/5 sesiones, costo 5 pb, múltiplo R). Resume con veredicto estadístico; con menos de 30 alertas cerradas dice «insuficiente».
 - El radar solo envía WhatsApp si hay una alerta nueva; el resumen completo sale a las 9:45 ET o en ejecución manual.
 - Variables opcionales de GitHub (Settings → Variables): `CAPITAL_USD` (def. 5000) y `RIESGO_PCT` (def. 2).
@@ -72,3 +72,13 @@ Mantenimiento periódico:
 - El IV Rank es una **estimación** con volatilidad realizada, no con IV histórica.
 - Los análogos históricos son pocos (n=4) y su "causa" la redacta un LLM: úsalos solo como contexto.
 - Antes de confiar en una señal, exige n ≥ 30, |t| ≥ 2 frente a la línea base y que se repita en varios tickers.
+
+## Metodología del analista (top-down)
+`metodologia.py` + `analista_grafico.py` + `analista_multimarco.py`: contexto 1S/D1 → estructura (HH/HL, rango, BOS/CHoCH con volumen) →
+zonas (soporte/resistencia, oferta/demanda, retesteo) → volumen → EMA 20/50/200 y RSI (divergencias) → vela de gatillo cerrada y R:R ≥ 2.
+Incluye guía técnica para opciones (dirección, catalizador, objetivo alcanzable antes del vencimiento, salida por cierre de vela).
+El radar registra hacia adelante las entradas `MULTIMARCO_ENTRADA` para medir si funcionan.
+
+## Respaldo de precios (opcional)
+Si defines los secretos `ALPACA_KEY_ID` y `ALPACA_SECRET_KEY` (cuenta gratuita de datos de Alpaca), el radar usa Alpaca cuando Yahoo falla o devuelve pocos datos.
+Sin los secretos todo funciona como antes. Es un respaldo de disponibilidad, no una fuente de ventaja.

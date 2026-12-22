@@ -393,20 +393,7 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") 
     }
 
 
-def resistencia_sobre(resistencias: list[dict], nivel: float | None) -> list[dict]:
-    return [z for z in resistencias if nivel is not None and z["bajo"] > nivel]
-
-
 # ------------------------------------------------------------------- texto
-def texto_reglas(a: dict, ticker: str) -> str:
-    """Redacción sin IA (siempre disponible)."""
-    L = [f"{ticker} · {NOMBRE_MARCO.get(a.get('marco', '1d'), '1d')} · cierre {a['fecha']}: {a['precio']} USD ({a['var_1d']:+.2f}%). "
-         f"Veredicto por reglas: {a['veredicto']}."]
-    L += [f"- {r}" for r in a["razones"]]
-    L.append(f"- máximo del último año {a['maximo']} ({a['fecha_maximo']}); hoy a {a['caida_desde_maximo']:+.1f}% de ese máximo.")
-    return "\n".join(L)
-
-
 def redactar_con_ia(a: dict, ticker: str) -> str | None:
     """Pide a la IA que redacte (no que calcule). Devuelve None si no hay IA disponible."""
     try:

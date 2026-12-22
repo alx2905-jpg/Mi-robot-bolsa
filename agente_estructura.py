@@ -171,7 +171,7 @@ class AgenteEstructuraMercado:
             return r
 
         closes = d["Close"].values.astype(float)
-        precio, prev = float(closes[-1]), float(closes[-2])
+        precio = float(closes[-1])
 
         # Volumen relativo: vela actual vs promedio de las 20 previas (sin incluirla)
         vol_prom = float(d["Volume"].iloc[-21:-1].mean())
