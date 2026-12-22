@@ -65,14 +65,16 @@ def test_analisis_y_figura_intradia(marco, paso):
     assert ag.NOMBRE_MARCO[marco] in " ".join(str(x.text) for x in fig.layout.annotations)
 
 
-def _fake(tend, punt, cerca_sop=False, vela=0, precio=100.0, sop=((97.0, 98.0),), res_=((106.0, 107.0),)):
-    return {"a": {"tendencia": tend, "puntaje": punt, "cerca_soporte": cerca_sop, "vela_signo": vela, "precio": precio, "atr": 1.0,
+def _fake(tend, punt, cerca_sop=False, vela=0, precio=100.0, sop=((97.0, 98.0),), res_=((106.0, 107.0),), **extra):
+    return {"a": {"tendencia": tend, "puntaje": punt, "cerca_soporte": cerca_sop, "cerca_resistencia": False, "vela_signo": vela,
+                  "vela_low": 99.0, "precio": precio, "atr": 1.0, "divergencia": 0, "demanda": [], "oferta": [], "retest": None,
+                  "squeeze": False, "redondos": {}, "vol_rel": 1.0, "marco": "x", **extra,
                   "soportes": [{"bajo": b, "alto": a} for b, a in sop], "resistencias": [{"bajo": b, "alto": a} for b, a in res_]}}
 
 
 def test_sintesis_de_arriba_hacia_abajo():
     base = {"1mo": _fake("ALCISTA", 3), "1d": _fake("ALCISTA", 4), "4h": _fake("MIXTA", 1, cerca_sop=True),
-            "1h": _fake("ALCISTA", 3), "15m": _fake("ALCISTA", 2, vela=1)}
+            "1h": _fake("ALCISTA", 3, cerca_sop=True, vela=1), "15m": _fake("ALCISTA", 2, cerca_sop=True, vela=1)}
     s = mm.sintetizar(base)
     assert s["sesgo"] == "ALCISTA" and s["momento"] == "ENTRADA POSIBLE (compra)" and s["alineados"] == 5
     sin_gatillo = {**base, "1h": _fake("MIXTA", 0), "15m": _fake("MIXTA", 0)}
@@ -89,11 +91,11 @@ def test_sintesis_de_arriba_hacia_abajo():
 
 def test_plan_de_entrada_matematica():
     res = {"1mo": _fake("ALCISTA", 3), "1d": _fake("ALCISTA", 4, res_=((110.0, 111.0),)), "4h": _fake("MIXTA", 1, True, res_=((106.0, 107.0),)),
-           "1h": _fake("ALCISTA", 3), "15m": _fake("ALCISTA", 2, vela=1)}
+           "1h": _fake("ALCISTA", 3, cerca_sop=True, vela=1), "15m": _fake("ALCISTA", 2, cerca_sop=True, vela=1)}
     s = mm.sintetizar(res)
     p = mm.plan_entrada(res, s, capital=10000, riesgo_pct=2)
     assert p["entrada"] == 100.0 and p["stop"] == pytest.approx(96.75)           # soporte 97 - 0.25*ATR
-    assert p["objetivo"] == 106.0 and p["rr"] == pytest.approx(6 / 3.25, abs=0.01)
+    assert p["objetivo"] == p["tp1"] == 106.0 and p["tp2"] == 110.0 and p["rr"] == pytest.approx(6 / 3.25, abs=0.01)
     assert p["acciones"] == int(200 // 3.25) and p["riesgo_usd"] <= 200 and not p["valido"]    # R:R 1.85 < 2
     res["4h"] = _fake("MIXTA", 1, True, res_=((110.0, 111.0),))
     assert mm.plan_entrada(res, mm.sintetizar(res), 10000, 2)["valido"]
@@ -114,3 +116,34 @@ def test_analizar_marcos_tolera_fallos_de_descarga():
     res = mm.analizar_marcos("T", diario, {"spy": "ALCISTA", "vix": 15}, descargar=descargar)
     assert "error" in res["1mo"] and all("a" in res[m] for m in ("1d", "4h", "1h", "15m"))
     assert mm.sintetizar(res)["sesgo"] in ("ALCISTA", "BAJISTA", "NEUTRAL")
+
+
+def test_semanal_manda_y_opciones():
+    base = {"1mo": _fake("ALCISTA", 3), "1w": _fake("ALCISTA", 3), "1d": _fake("ALCISTA", 4), "4h": _fake("MIXTA", 1, cerca_sop=True),
+            "1h": _fake("ALCISTA", 3, cerca_sop=True, vela=1, vol_rel=2.0), "15m": _fake("ALCISTA", 2, cerca_sop=True, vela=1)}
+    s = mm.sintetizar(base)
+    assert s["sesgo"] == "ALCISTA" and s["momento"].startswith("ENTRADA")
+    assert mm.sintetizar({**base, "1w": _fake("BAJISTA", -3)})["sesgo"] == "NEUTRAL"          # semanal en contra: sin sesgo
+    # vela fuera de zona no es gatillo
+    assert not mm.sintetizar({**base, "1h": _fake("ALCISTA", 3, vela=1), "15m": _fake("ALCISTA", 2, vela=1)})["gatillo"]
+    plan = mm.plan_entrada(base, s, 10000, 2)
+    # opciones: hay dirección y zona, pero sin catalizador ni pico en el día -> solo vigilar; objetivo a 6 con ATR 1 necesita 36 días
+    op = mm.evaluar_opciones(base, s, 7, plan)
+    assert op["direccion"] == "CALL" and "NO OPERAR" in op["veredicto"] and op["alcance"]["dias_minimos"] == 36
+    op2 = mm.evaluar_opciones(base, s, 60, {**plan, "rr": 3.0})
+    assert not op2["bloqueos"] and op2["veredicto"] == "CALL: VIGILAR"                        # sin catalizador no es candidata
+    assert plan["rr"] < 2                                                                   # R:R 1,85: tampoco candidata
+    base["1d"] = _fake("ALCISTA", 4, squeeze=True, res_=((108.0, 109.0),))
+    base["4h"] = _fake("MIXTA", 1, cerca_sop=True, res_=((108.0, 109.0),))
+    plan = mm.plan_entrada(base, s, 10000, 2)
+    assert plan["rr"] > 2 and mm.evaluar_opciones(base, s, 90, plan)["veredicto"] == "CALL CANDIDATA"
+    bajista = {**base, "1mo": _fake("BAJISTA", -3), "1w": _fake("BAJISTA", -3), "1d": _fake("BAJISTA", -4)}
+    assert mm.evaluar_opciones(bajista, mm.sintetizar(bajista), 7)["direccion"] == "PUT"
+    neutro = {**base, "1w": _fake("BAJISTA", -3)}
+    assert "NO OPERAR" in mm.evaluar_opciones(neutro, mm.sintetizar(neutro), 7)["veredicto"]
+
+
+def test_recorte_semana_en_curso():
+    sem = pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 1.0}, index=pd.to_datetime(["2026-12-07", "2026-12-14"]))
+    assert len(mm.recortar_formacion(sem, "1w", pd.Timestamp("2026-12-17", tz=NY))) == 1
+    assert len(mm.recortar_formacion(sem, "1w", pd.Timestamp("2026-12-22", tz=NY))) == 2

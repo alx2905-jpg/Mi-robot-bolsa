@@ -62,6 +62,26 @@ def renderizar_analista(ticker: str, df_diario: pd.DataFrame) -> None:
         else:
             _tarjeta("C) Ruptura bajista", "#ff5470", ["Sin soporte claro que vigilar."])
 
+    st.markdown("**Método paso a paso**")
+    marca = {True: "✅", False: "❌", None: "➖"}
+    st.dataframe(pd.DataFrame([{"paso": c["paso"], "": marca[c["ok"]], "detalle": c["detalle"]} for c in a["checklist"]]),
+                 use_container_width=True, hide_index=True)
+    extras = []
+    if a.get("quiebre"):
+        q = a["quiebre"]
+        extras.append(f"{q['tipo']} en {q['nivel']} ({'con' if q['con_volumen'] else 'SIN'} volumen)")
+    if a.get("retest"):
+        extras.append(f"ruptura y retesteo {a['retest']['direccion'].lower()}")
+    if a.get("squeeze"):
+        extras.append("compresión de volatilidad (squeeze)")
+    rd = a.get("redondos")
+    if rd:
+        extras.append(f"redondos {rd['abajo']} / {rd['arriba']}")
+    for t, k in (("Demanda", "demanda"), ("Oferta", "oferta")):
+        if a.get(k):
+            extras.append(t + " " + ", ".join(f"{z['bajo']}–{z['alto']}" for z in a[k]))
+    if extras:
+        st.caption("Elementos detectados: " + " · ".join(extras))
     st.markdown(f"**Confluencias técnicas · puntaje {a['puntaje']:+d} (convicción {a['conviccion']})**")
     icono = {1: "🟢 alcista", -1: "🔴 bajista", 0: "⚪ neutro"}
     st.dataframe(pd.DataFrame([{"factor": f["factor"], "lectura": icono[f["valor"]], "detalle": f["detalle"]} for f in a["factores"]]),
@@ -88,8 +108,8 @@ def _descargar_cache(ticker: str, marco: str) -> pd.DataFrame:
 
 def renderizar_multimarco(ticker: str, df_diario: pd.DataFrame, capital: float, riesgo_pct: float) -> None:
     import analista_multimarco as mm
-    st.markdown("### 🧭 Multi-marco: buscar el momento de entrada (1M · D1 · 4H · 1H · 15m)")
-    st.caption("De arriba hacia abajo: 1M y D1 dan el sesgo, 4H busca el setup (retroceso a soporte) y 1H/15m el gatillo. "
+    st.markdown("### 🧭 Multi-marco: buscar el momento de entrada (1M · 1S · D1 · 4H · 1H · 15m)")
+    st.caption("De arriba hacia abajo: 1S y D1 dan el sesgo (1M puede vetar), 4H busca el setup (zona o retesteo) y 1H/15m la vela de gatillo cerrada. "
                "Los marcos cortos tienen más ruido y costo; no hay evidencia de que den ventaja. Yahoo limita el 15m a los últimos 30 días.")
     elegidos = st.multiselect("Marcos a analizar", list(mm.MARCOS), default=list(mm.MARCOS), key=f"mm_marcos_{ticker}",
                               format_func=lambda m: ag.NOMBRE_MARCO[m])
@@ -124,6 +144,7 @@ def renderizar_multimarco(ticker: str, df_diario: pd.DataFrame, capital: float, 
     st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
 
     plan = mm.plan_entrada(res, sint, capital, riesgo_pct)
+    dias_venc = st.number_input("Días al vencimiento (opciones)", min_value=1, max_value=90, value=7, key=f"mm_dias_{ticker}")
     if plan:
         if plan.get("entrada") is None:
             st.warning(f"No se pudo armar el plan: {plan['motivo']}.")
@@ -131,10 +152,24 @@ def renderizar_multimarco(ticker: str, df_diario: pd.DataFrame, capital: float, 
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Entrada (último cierre)", f"${plan['entrada']}")
             c2.metric("Stop", f"${plan['stop']}")
-            c3.metric("Objetivo", f"${plan['objetivo']}" if plan["objetivo"] else "sin objetivo", f"R:R {plan['rr']}" if plan["rr"] else None)
+            c3.metric("TP1 / TP2", f"${plan['tp1']}" if plan["tp1"] else "sin objetivo", f"R:R {plan['rr']}" if plan["rr"] else None)
+            if plan["tp2"]:
+                st.caption(f"TP2: ${plan['tp2']}. En TP1 asegura parciales o sube el stop a punto de equilibrio.")
             c4.metric("Tamaño", f"{plan['acciones']} acc", f"riesgo ${plan['riesgo_usd']:,.0f}")
             st.caption(f"Stop bajo el soporte {plan['soporte'][0]}–{plan['soporte'][1]}. "
                        + ("Plan válido (R:R ≥ 2 y tamaño ≥ 1 acción)." if plan["valido"] else f"Plan no válido: {plan['motivo']}."))
+    op = mm.evaluar_opciones(res, sint, int(dias_venc), plan if plan and plan.get("entrada") else None)
+    with st.expander(f"🎯 Opciones: {op['veredicto']}", expanded=op["veredicto"].endswith("CANDIDATA")):
+        marca = {True: "✅", False: "❌", None: "➖"}
+        st.dataframe(pd.DataFrame([{"paso": c["paso"], "": marca[c["ok"]], "detalle": c["detalle"]} for c in op["checklist"]]),
+                     use_container_width=True, hide_index=True)
+        if op.get("alcance"):
+            al = op["alcance"]
+            st.write(f"Objetivo técnico {al['objetivo']} (a {al['distancia']}). Como guía, el strike no debería quedar más lejos de {al['strike_max']} "
+                     f"(heurística: la mitad de la distancia al objetivo) y el punto de equilibrio debe estar antes del objetivo.")
+        if op.get("salida"):
+            st.write(f"**Salida técnica:** {op['salida']}.  \n**Toma de ganancia:** {op['tp']['regla']}.")
+        st.caption("Heurística de gráfico: no considera volatilidad implícita, prima ni liquidez de la cadena. Revísalas antes de operar.")
     st.caption("Es una ayuda para ubicar el momento, no una orden. Confirma siempre con tu propio análisis.")
 
     disponibles = [m for m in mm.MARCOS if m in res and "a" in res[m]]
@@ -142,7 +177,7 @@ def renderizar_multimarco(ticker: str, df_diario: pd.DataFrame, capital: float, 
         pestanas = st.tabs([ag.NOMBRE_MARCO[m] for m in disponibles])
         for tab, m in zip(pestanas, disponibles):
             with tab:
-                st.plotly_chart(ag.construir_figura(res[m]["df"], res[m]["a"], ticker, marco=m), use_container_width=True, key=f"mm_fig_{ticker}_{m}")
+                st.plotly_chart(ag.construir_figura(res[m]["df"], res[m]["a"], ticker, marco=m, plan=plan if plan and plan.get("entrada") and m in ("1h", "15m", "4h") else None), use_container_width=True, key=f"mm_fig_{ticker}_{m}")
                 with st.expander("Confluencias de este marco"):
                     st.dataframe(pd.DataFrame([{"factor": f["factor"], "lectura": {1: "🟢 alcista", -1: "🔴 bajista", 0: "⚪ neutro"}[f["valor"]],
                                                 "detalle": f["detalle"]} for f in res[m]["a"]["factores"]]), use_container_width=True, hide_index=True)
