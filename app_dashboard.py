@@ -21,7 +21,7 @@ from selector_opciones import (
 )
 from vista_backtest import renderizar_pestana_backtest
 from vista_alertas import renderizar_pestana_alertas
-from vista_analista import renderizar_analista
+from vista_analista import renderizar_analista, renderizar_multimarco
 from vista_glosario import renderizar_pestana_glosario
 from datos_mercado import (
     cargar_cadena_cacheada,
@@ -429,6 +429,8 @@ with t_chart:
     st.plotly_chart(fig, use_container_width=True)
     st.divider()
     renderizar_analista(ticker, df_diario)
+    st.divider()
+    renderizar_multimarco(ticker, df_diario, capital_cuenta, riesgo_operacion_pct)
 
 # --- TAB 2: AGENTES IA & ANÁLOGOS HISTÓRICOS ---
 with t_agentes:

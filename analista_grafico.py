@@ -154,10 +154,11 @@ def _f(nombre: str, valor: int, detalle: str) -> dict:
 
 
 # ----------------------------------------------------------------- análisis
-def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
-    """Análisis D1 sobre la última vela CERRADA. `contexto` (opcional) = {'spy': 'ALCISTA'|'BAJISTA'|'N/D', 'vix': float}."""
+def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") -> dict:
+    """Análisis sobre la última vela CERRADA del marco indicado (1mo, 1d, 4h, 1h, 15m; en los demás marcos que no son 1d
+    quien llama ya debe haber quitado la vela en formación, ver analista_multimarco.recortar_formacion). `contexto` (opcional) = {'spy': 'ALCISTA'|'BAJISTA'|'N/D', 'vix': float}."""
     d = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
-    if alertas.hay_vela_en_formacion(d) and len(d) > 1:
+    if marco == "1d" and alertas.hay_vela_en_formacion(d) and len(d) > 1:
         d = d.iloc[:-1]
     d = d.tail(VENTANA_ANALISIS + 200)                          # holgura para la SMA200
     if len(d) < MIN_VELAS:
@@ -185,13 +186,13 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
 
     # zonas de soporte y resistencia
     sh, sl = detectar_pivotes(v)
-    tol = float(np.clip(0.6 * atr / precio, 0.007, 0.03))
+    tol = float(np.clip(0.6 * atr / precio, 0.0015, 0.03))
     zonas_res, zonas_sup = agrupar_niveles(sh, tol), agrupar_niveles(sl, tol)
     resistencias = _zonas_cercanas(zonas_res, precio, True, atr)
     soportes = _zonas_cercanas(zonas_sup, precio, False, atr)
     fib = _niveles_fibonacci(v, i_max)
     _etiquetar_confluencias(resistencias + soportes, atr, sma50, sma200, fib)
-    semanal = _tendencia_semanal(d)
+    semanal = _tendencia_semanal(d) if marco == "1d" else "N/D"          # solo tiene sentido con velas diarias
     adx = float(adx_wilder(d).iloc[-1])
     estructura = _estructura_hh_hl(sh, sl)
     vela, vela_signo = _patron_vela(d)
@@ -249,7 +250,7 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
     spy = (contexto or {}).get("spy", "N/D")
     factores = [
         _f("Tendencia diaria (SMA50/200)", signo.get(tendencia, 0), tendencia.lower()),
-        _f("Tendencia semanal", signo.get(semanal, 0), semanal.lower()),
+        _f("Tendencia semanal", signo.get(semanal, 0), semanal.lower() if semanal != "N/D" else "no aplica en este marco"),
         _f("Estructura (máximos y mínimos)", signo.get(estructura, 0), {"ALCISTA": "máximos y mínimos crecientes",
            "BAJISTA": "máximos y mínimos decrecientes", "MIXTA": "mixta", "N/D": "pocos pivotes"}[estructura]),
         _f("Fuerza de tendencia (ADX)", signo.get(tendencia, 0) if adx >= ADX_TENDENCIA else 0,
@@ -307,15 +308,17 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None) -> dict:
         razones.append(f"marcos temporales en conflicto: diario {tendencia.lower()}, semanal {semanal.lower()}")
 
     return {
-        "ok": True, "precio": round(precio, 2), "fecha": str(pd.Timestamp(d.index[-1]).date()), "atr": round(atr, 2),
+        "ok": True, "marco": marco, "precio": round(precio, 2),
+        "fecha": str(pd.Timestamp(d.index[-1]).date()) if marco in ("1d", "1mo") else str(pd.Timestamp(d.index[-1]))[:16], "atr": round(atr, 2),
         "var_1d": round(var_1d, 2), "sma50": None if np.isnan(sma50) else round(sma50, 2),
         "sma200": None if np.isnan(sma200) else round(sma200, 2), "rsi": round(rsi, 1),
-        "maximo": round(maximo, 2), "fecha_maximo": str(pd.Timestamp(fecha_max).date()), "caida_desde_maximo": round(caida, 1),
+        "maximo": round(maximo, 2), "fecha_maximo": str(pd.Timestamp(fecha_max).date()), "fecha_maximo_ts": pd.Timestamp(fecha_max), "caida_desde_maximo": round(caida, 1),
         "tendencia": tendencia, "resistencias": resistencias, "soportes": soportes, "gatillo_up": gatillo_up,
         "gatillo_down": gatillo_down, "escenario_a": esc_a, "escenario_b": esc_b, "escenario_c": esc_c,
         "veredicto": veredicto, "razones": razones, "contexto": contexto or {},
         "puntaje": puntaje, "conviccion": conviccion, "factores": factores, "semanal": semanal, "adx": round(adx, 1),
-        "estructura": estructura, "fibonacci": fib,
+        "estructura": estructura, "fibonacci": fib, "cerca_soporte": bool(cerca_soporte),
+        "cerca_resistencia": bool(cerca_resistencia), "vela": vela, "vela_signo": vela_signo,
     }
 
 
@@ -326,7 +329,7 @@ def resistencia_sobre(resistencias: list[dict], nivel: float | None) -> list[dic
 # ------------------------------------------------------------------- texto
 def texto_reglas(a: dict, ticker: str) -> str:
     """Redacción sin IA (siempre disponible)."""
-    L = [f"{ticker} · D1 · cierre {a['fecha']}: {a['precio']} USD ({a['var_1d']:+.2f}%). "
+    L = [f"{ticker} · {NOMBRE_MARCO.get(a.get('marco', '1d'), '1d')} · cierre {a['fecha']}: {a['precio']} USD ({a['var_1d']:+.2f}%). "
          f"Veredicto por reglas: {a['veredicto']}."]
     L += [f"- {r}" for r in a["razones"]]
     L.append(f"- máximo del último año {a['maximo']} ({a['fecha_maximo']}); hoy a {a['caida_desde_maximo']:+.1f}% de ese máximo.")
@@ -354,18 +357,47 @@ def redactar_con_ia(a: dict, ticker: str) -> str | None:
 
 
 # ----------------------------------------------------------------- gráfico
-def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250):
+def _naive_local(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Hora de reloj de Nueva York sin zona horaria (así los cortes nocturnos del gráfico coinciden con la sesión)."""
+    return idx.tz_convert("America/New_York").tz_localize(None) if idx.tz is not None else idx
+
+
+def _barras_futuras(ultima: pd.Timestamp, marco: str, n: int) -> list[pd.Timestamp]:
+    """Marcas de tiempo de las próximas n velas, saltando noches y fines de semana en los marcos intradía."""
+    if marco == "1d":
+        return list(pd.bdate_range(start=ultima, periods=n + 1)[1:])
+    if marco == "1mo":
+        return [ultima + pd.DateOffset(months=k) for k in range(1, n + 1)]
+    paso = {"15m": pd.Timedelta(minutes=15), "1h": pd.Timedelta(hours=1), "4h": pd.Timedelta(hours=4)}[marco]
+    out, t = [], ultima
+    while len(out) < n:
+        t = t + paso
+        if t.weekday() >= 5 or t.hour * 60 + t.minute >= 16 * 60 or t.hour * 60 + t.minute < 9 * 60 + 30:
+            t = (t.normalize() + pd.offsets.BDay(1)).replace(hour=9, minute=30)
+        out.append(t)
+    return out
+
+
+FUTURO_BARRAS = {"1d": 60, "1mo": 14, "4h": 20, "1h": 40, "15m": 60}
+NOMBRE_MARCO = {"1mo": "1M", "1d": "D1", "4h": "4H", "1h": "1H", "15m": "15m"}
+
+
+def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250, marco: str = "1d"):
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
     d = df.dropna(subset=["Open", "High", "Low", "Close"])
-    if alertas.hay_vela_en_formacion(d) and len(d) > 1:
+    if marco == "1d" and alertas.hay_vela_en_formacion(d) and len(d) > 1:
         d = d.iloc[:-1]
+    d = d.copy()
+    d.index = _naive_local(pd.DatetimeIndex(d.index))
     sma50, sma200 = d["Close"].rolling(50).mean(), d["Close"].rolling(200).mean()
     v = d.tail(dias)
-    futuro = pd.Timestamp(v.index[-1]) + pd.offsets.BDay(60)
-    if v.index.tz is not None and futuro.tzinfo is None:
-        futuro = futuro.tz_localize(v.index.tz)
+    futuras = _barras_futuras(pd.Timestamp(v.index[-1]), marco, FUTURO_BARRAS.get(marco, 60))
+    futuro = futuras[-1]
+    fecha_max = pd.Timestamp(a.get("fecha_maximo_ts", a["fecha_maximo"]))
+    if fecha_max.tzinfo is not None:
+        fecha_max = fecha_max.tz_convert("America/New_York").tz_localize(None)
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.02)
     fig.add_trace(go.Candlestick(x=v.index, open=v["Open"], high=v["High"], low=v["Low"], close=v["Close"], name=ticker,
@@ -397,12 +429,9 @@ def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250):
                       annotation_text=f"GATILLO {a['gatillo_up']}", annotation_position="top right", annotation_font_color="#ffb300")
 
     # máximo y escenarios (flechas con los precios reales)
-    fig.add_annotation(x=a["fecha_maximo"], y=a["maximo"], text=f"Máximo {a['maximo']}", showarrow=True, arrowhead=2,
+    fig.add_annotation(x=fecha_max, y=a["maximo"], text=f"Máximo {a['maximo']}", showarrow=True, arrowhead=2,
                        ax=0, ay=-30, font=dict(color="#ff8a8a", size=11), row=1, col=1)
-    px = pd.Timestamp(v.index[-1])
-    mitad = px + (futuro - px) * 0.5
-    if v.index.tz is not None:
-        mitad = mitad.tz_localize(None).tz_localize(v.index.tz) if mitad.tzinfo is None else mitad
+    mitad = futuras[len(futuras) // 2]
 
     def flecha(y_fin, color, etiqueta):
         fig.add_trace(go.Scatter(x=[v.index[-1], mitad], y=[a["precio"], y_fin], mode="lines+markers+text",
@@ -424,15 +453,23 @@ def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250):
                        text=f"<b>VEREDICTO: {a['veredicto']}</b>", font=dict(size=14, color="#ffffff"), bgcolor=color,
                        borderpad=6)
     fig.add_annotation(xref="paper", yref="paper", x=0.01, y=1.07, xanchor="left", showarrow=False, align="left",
-                       text=(f"{ticker} · D1 · cierre {a['fecha']}: {a['precio']} USD · {a['caida_desde_maximo']:+.0f}% desde máx. · "
-                             f"tendencia {a['tendencia'].lower()} (sem. {a['semanal'].lower()}) · RSI {a['rsi']:.0f} · "
+                       text=(f"{ticker} · {NOMBRE_MARCO.get(marco, marco)} · cierre {a['fecha']}: {a['precio']} USD · {a['caida_desde_maximo']:+.0f}% desde máx. · "
+                             f"tendencia {a['tendencia'].lower()}"
+                             + (f" (sem. {a['semanal'].lower()})" if a['semanal'] != "N/D" else "") + f" · RSI {a['rsi']:.0f} · "
                              f"puntaje {a['puntaje']:+d} ({a['conviccion']})"), font=dict(size=12, color="#c9d3e3"))
     fig.update_layout(template="plotly_dark", paper_bgcolor="#060b12", plot_bgcolor="#0b1220", height=640,
                       xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=60, b=70),
                       legend=dict(orientation="h", y=-0.07),
                       xaxis2=dict(range=[x0, futuro]))
+    if marco in ("4h", "1h", "15m"):             # ocultar noches, fines de semana y días sin negociación
+        presentes = set(pd.DatetimeIndex(v.index).normalize())
+        faltan = [str(x.date()) for x in pd.bdate_range(v.index[0].normalize(), v.index[-1].normalize()) if x not in presentes]
+        cortes = [dict(bounds=["sat", "mon"]), dict(bounds=[16, 9.5], pattern="hour")]
+        if faltan:
+            cortes.append(dict(values=faltan))
+        fig.update_xaxes(rangebreaks=cortes)
     fig.add_annotation(xref="paper", yref="paper", x=0, y=-0.17, xanchor="left", showarrow=False,
-                       text="Análisis por reglas sobre datos D1. Criterio técnico, sin ventaja estadística demostrada; no es una orden.",
+                       text="Análisis por reglas sobre datos del marco indicado. Criterio técnico, sin ventaja estadística demostrada; no es una orden.",
                        font=dict(size=10, color="#7f8da3"))
     return fig
 

@@ -77,3 +77,72 @@ def renderizar_analista(ticker: str, df_diario: pd.DataFrame) -> None:
     elif usar_ia:
         st.caption("La IA no estuvo disponible; se muestran solo las reglas.")
     st.caption("Los veredictos COMPRAR / VENDER del radar se registran en «Evidencia hacia adelante» para medir si funcionan.")
+
+
+# ----------------------------------------------------------------------- multi-marco
+@st.cache_data(ttl=300, show_spinner=False)
+def _descargar_cache(ticker: str, marco: str) -> pd.DataFrame:
+    import analista_multimarco as mm
+    return mm.descargar_marco(ticker, marco)
+
+
+def renderizar_multimarco(ticker: str, df_diario: pd.DataFrame, capital: float, riesgo_pct: float) -> None:
+    import analista_multimarco as mm
+    st.markdown("### 🧭 Multi-marco: buscar el momento de entrada (1M · D1 · 4H · 1H · 15m)")
+    st.caption("De arriba hacia abajo: 1M y D1 dan el sesgo, 4H busca el setup (retroceso a soporte) y 1H/15m el gatillo. "
+               "Los marcos cortos tienen más ruido y costo; no hay evidencia de que den ventaja. Yahoo limita el 15m a los últimos 30 días.")
+    elegidos = st.multiselect("Marcos a analizar", list(mm.MARCOS), default=list(mm.MARCOS), key=f"mm_marcos_{ticker}",
+                              format_func=lambda m: ag.NOMBRE_MARCO[m])
+    if st.button(f"Analizar {ticker} en varios marcos", key=f"mm_run_{ticker}") and elegidos:
+        with st.spinner("Descargando y analizando los marcos…"):
+            ctx = _contexto()
+            res = mm.analizar_marcos(ticker, df_diario, ctx, marcos=elegidos, descargar=_descargar_cache)
+        st.session_state["mm_result"] = {"ticker": ticker, "res": res}
+    r = st.session_state.get("mm_result")
+    if not r or r["ticker"] != ticker:
+        st.info("Pulsa el botón para analizar los marcos temporales.")
+        return
+    res = r["res"]
+    sint = mm.sintetizar(res)
+    color = "success" if sint["momento"].startswith("ENTRADA") else "warning" if sint["momento"].startswith("VIGILAR") \
+        else "error" if sint["momento"].startswith("NO COMPRAR") else "info"
+    getattr(st, color)(f"**{sint['momento']}** · sesgo mayor {sint['sesgo'].lower()} · "
+                       f"{sint['alineados']} de {sint['total']} marcos alineados con el sesgo")
+
+    filas = []
+    for m in mm.MARCOS:
+        if m not in res:
+            continue
+        if "a" in res[m]:
+            a = res[m]["a"]
+            filas.append({"marco": ag.NOMBRE_MARCO[m], "última vela": a["fecha"], "tendencia": a["tendencia"].lower(),
+                          "estructura": a["estructura"].lower(), "puntaje": a["puntaje"], "veredicto": a["veredicto"],
+                          "cerca de": "soporte" if a["cerca_soporte"] else "resistencia" if a["cerca_resistencia"] else "—"})
+        else:
+            filas.append({"marco": ag.NOMBRE_MARCO[m], "última vela": "—", "tendencia": "—", "estructura": "—", "puntaje": None,
+                          "veredicto": res[m]["error"], "cerca de": "—"})
+    st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
+
+    plan = mm.plan_entrada(res, sint, capital, riesgo_pct)
+    if plan:
+        if plan.get("entrada") is None:
+            st.warning(f"No se pudo armar el plan: {plan['motivo']}.")
+        else:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Entrada (último cierre)", f"${plan['entrada']}")
+            c2.metric("Stop", f"${plan['stop']}")
+            c3.metric("Objetivo", f"${plan['objetivo']}" if plan["objetivo"] else "sin objetivo", f"R:R {plan['rr']}" if plan["rr"] else None)
+            c4.metric("Tamaño", f"{plan['acciones']} acc", f"riesgo ${plan['riesgo_usd']:,.0f}")
+            st.caption(f"Stop bajo el soporte {plan['soporte'][0]}–{plan['soporte'][1]}. "
+                       + ("Plan válido (R:R ≥ 2 y tamaño ≥ 1 acción)." if plan["valido"] else f"Plan no válido: {plan['motivo']}."))
+    st.caption("Es una ayuda para ubicar el momento, no una orden. Confirma siempre con tu propio análisis.")
+
+    disponibles = [m for m in mm.MARCOS if m in res and "a" in res[m]]
+    if disponibles:
+        pestanas = st.tabs([ag.NOMBRE_MARCO[m] for m in disponibles])
+        for tab, m in zip(pestanas, disponibles):
+            with tab:
+                st.plotly_chart(ag.construir_figura(res[m]["df"], res[m]["a"], ticker, marco=m), use_container_width=True, key=f"mm_fig_{ticker}_{m}")
+                with st.expander("Confluencias de este marco"):
+                    st.dataframe(pd.DataFrame([{"factor": f["factor"], "lectura": {1: "🟢 alcista", -1: "🔴 bajista", 0: "⚪ neutro"}[f["valor"]],
+                                                "detalle": f["detalle"]} for f in res[m]["a"]["factores"]]), use_container_width=True, hide_index=True)

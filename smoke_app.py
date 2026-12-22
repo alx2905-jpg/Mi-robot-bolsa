@@ -56,6 +56,7 @@ at.text_input[0].set_value("mala").run(); print("2) clave mala ->", [e.value for
 at.text_input[0].set_value("clave").run()
 print("3) con login -> excepciones:", len(at.exception), "| tabs:", len(at.tabs), "| metricas:", len(at.metric))
 for e in at.exception: print("   EXC:", str(e.value)[:300]); print(str(e.stack_trace)[-600:])
+n_tabs = len(at.tabs)          # antes de pulsar botones (el multi-marco agrega pestañas internas)
 print("   errores UI:", [e.value[:120] for e in at.error])
 print("   avisos:", [w.value[:100] for w in at.sidebar.warning] if hasattr(at.sidebar,'warning') else [])
 
@@ -68,11 +69,21 @@ else:
     print("4) analista -> excepciones:", len(at.exception), "| veredicto en pantalla:",
           any("Por qué este veredicto" in m.value for m in at.markdown))
 
+mm_botones = [b for b in at.button if "varios marcos" in str(b.label)]
+if mm_botones:
+    mm_botones[0].click().run()
+    print("5) multi-marco -> excepciones:", len(at.exception), "| síntesis en pantalla:",
+          any(("ENTRADA" in m.value or "ESPERAR" in m.value or "VIGILAR" in m.value or "NO COMPRAR" in m.value or "SIN DATOS" in m.value)
+              for m in list(at.success) + list(at.warning) + list(at.error) + list(at.info)))
+else:
+    print("   no se encontró el botón multi-marco")
+
 fallos = []
+if not mm_botones: fallos.append("falta el botón del análisis multi-marco")
 if not botones: fallos.append("falta el botón del Analista de gráfico")
 elif not any("Por qué este veredicto" in m.value for m in at.markdown): fallos.append("el analista no mostró el veredicto")
 if at.exception: fallos.append("la app lanzó excepciones")
-if len(at.tabs) != 8: fallos.append(f"se esperaban 8 pestañas y hay {len(at.tabs)}")
+if n_tabs != 8: fallos.append(f"se esperaban 8 pestañas y hay {n_tabs}")
 if at.error: fallos.append("la app muestra errores en pantalla")
 if fallos:
     print("FALLO:", "; ".join(fallos)); sys.exit(1)
