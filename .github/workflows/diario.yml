@@ -138,6 +138,8 @@ jobs:
           ENVIAR_RESUMEN: ${{ steps.guardia.outputs.franja == '09:45' && '1' || '0' }}
           CAPITAL_USD: ${{ vars.CAPITAL_USD }}
           RIESGO_PCT: ${{ vars.RIESGO_PCT }}
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}          # opcional: respaldo de precios si Yahoo falla
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
         run: python vigia_en_vivo.py
 
       - name: Guardar memoria del radar (alertas y registro de validación)
