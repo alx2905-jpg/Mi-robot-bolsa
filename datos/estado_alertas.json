@@ -1,5 +1,8 @@
 {
  "avisadas": {
+  "NFLX|BOS_ALCISTA|ALCISTA|2026-12-22": {
+   "fecha_aviso": "2026-12-22"
+  },
   "NVDA|BOS_BAJISTA|BAJISTA|2026-12-16": {
    "fecha_aviso": "2026-12-18"
   },
