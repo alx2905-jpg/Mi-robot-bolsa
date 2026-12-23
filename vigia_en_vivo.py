@@ -18,6 +18,8 @@ from agente_vigia import AgenteVigíaComparador
 from registro import logger
 from indicadores import rsi_wilder
 import alertas
+import catalizadores
+import diario
 import analista_multimarco
 import fuentes_datos
 import analista_grafico
@@ -132,6 +134,8 @@ def ejecutar_barrido_autonomo():
     contexto: dict | None = None
     alertas_nuevas: list[dict] = []
     filas_analista: list[dict] = []
+    avisos_noticias: list[str] = []
+    estado_noticias = catalizadores.cargar_estado()
 
     for ticker in watchlist:
         try:
@@ -159,12 +163,50 @@ def ejecutar_barrido_autonomo():
         except Exception as e:
             logger.warning("radar %s (alertas): %s: %s", ticker, type(e).__name__, e)
 
+        detalle_noticias, diag_ia, cat = [], None, None
+        try:   # titulares una sola vez por ticker: sirven al Vigía (IA) y al agente de catalizadores
+            detalle_noticias = vigia.obtener_noticias_detalladas(ticker)
+        except Exception as e:
+            logger.warning("radar %s (noticias): %s: %s", ticker, type(e).__name__, e)
+        bloque_ia = ""
+        try:
+            base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
+            res = vigia.analizar_y_comparar(ticker, base, generar_tesis=False, noticias_detalle=detalle_noticias)
+            macro, diag = res["macro"], res["diagnostico_noticias"]
+            diag_ia = diag
+            probs, top1 = res["metricas_probabilidad"], res["top_analogos"][0]
+            cal = res.get("calendario") or []
+            agenda_txt = "; ".join(f"{e['fecha'][:10]} {e['evento']}" for e in cal[:2]) or "sin eventos de alto impacto"
+            precio, var_1d = macro["precio_actual"], macro["variacion_1d_%"]
+            bloque_ia = (
+                f"  Noticias: {diag.get('sentimiento_general')} ({diag.get('puntaje_impacto')}/10)\n"
+                f"  Agenda: {agenda_txt}\n"
+                f"  Análogos (solo contexto): {probs['suben_15d']} de {probs['n_analogos']} subieron a 15D | "
+                f"más cercano {top1['fecha']}\n"
+            )
+        except Exception as e:
+            # La parte de IA (noticias, embeddings, análogos) depende de APIs externas: si falla, el reporte técnico sale igual
+            logger.warning("radar %s (IA): %s: %s", ticker, type(e).__name__, e)
+            bloque_ia = f"  IA no disponible hoy ({type(e).__name__}); se omiten noticias y análogos.\n"
+
+        try:   # catalizadores: reglas + (si hay) diagnóstico de la IA; combina quedándose con lo más severo
+            cat = catalizadores.evaluar(ticker, detalle_noticias, estado_noticias, diag_ia)
+        except Exception as e:
+            logger.warning("radar %s (catalizadores): %s: %s", ticker, type(e).__name__, e)
+            cat = None
+        noticia = catalizadores.para_analista(cat)
         linea_veredicto = ""
+        an, an_ok, dias_earn_t, dias_earn = None, False, None, None
         try:   # veredicto del analista de gráfico (por reglas): se muestra y, si es COMPRAR/VENDER, se registra para medirlo
-            an = analista_grafico.analizar(df, contexto)
-            if an.get("ok") and an["veredicto"] == "COMPRAR" and contexto is None:
-                contexto = alertas.obtener_contexto(descargar_diario)       # filtro SPY/VIX solo cuando importa
-                an = analista_grafico.analizar(df, contexto)
+            ctx_t = {**(contexto or {}), **({"noticia": noticia} if noticia else {})} or None
+            an = analista_grafico.analizar(df, ctx_t)
+            if an.get("ok") and an["veredicto"] == "COMPRAR":
+                if contexto is None:
+                    contexto = alertas.obtener_contexto(descargar_diario)   # filtro SPY/VIX solo cuando importa
+                dias_earn = alertas.dias_a_earnings(ticker)
+                dias_earn_t = dias_earn
+                ctx_t = {**contexto, "dias_earnings": dias_earn, **({"noticia": noticia} if noticia else {})}
+                an = analista_grafico.analizar(df, ctx_t)
             if an.get("ok"):
                 linea_veredicto = f"  Analista D1: {an['veredicto']} (tendencia {an['tendencia'].lower()})\n"
                 fila = analista_grafico.fila_registro(ticker, df, an, estado, capital, riesgo_pct)
@@ -184,26 +226,15 @@ def ejecutar_barrido_autonomo():
                                             f"· R:R {plan_mm['rr']} · {plan_mm['acciones']} acc\n")
         except Exception as e:
             logger.warning("radar %s (analista): %s: %s", ticker, type(e).__name__, e)
+        an_ok = bool(an and an.get('ok'))
 
-        bloque_ia = ""
-        try:
-            base = arqueologo.obtener_base_historica(ticker, ANOS_HISTORIA, 8)   # caché de 7 días
-            res = vigia.analizar_y_comparar(ticker, base, generar_tesis=False)
-            macro, diag = res["macro"], res["diagnostico_noticias"]
-            probs, top1 = res["metricas_probabilidad"], res["top_analogos"][0]
-            cal = res.get("calendario") or []
-            agenda_txt = "; ".join(f"{e['fecha'][:10]} {e['evento']}" for e in cal[:2]) or "sin eventos de alto impacto"
-            precio, var_1d = macro["precio_actual"], macro["variacion_1d_%"]
-            bloque_ia = (
-                f"  Noticias: {diag.get('sentimiento_general')} ({diag.get('puntaje_impacto')}/10)\n"
-                f"  Agenda: {agenda_txt}\n"
-                f"  Análogos (solo contexto): {probs['suben_15d']} de {probs['n_analogos']} subieron a 15D | "
-                f"más cercano {top1['fecha']}\n"
-            )
-        except Exception as e:
-            # La parte de IA (noticias, embeddings, análogos) depende de APIs externas: si falla, el reporte técnico sale igual
-            logger.warning("radar %s (IA): %s: %s", ticker, type(e).__name__, e)
-            bloque_ia = f"  IA no disponible hoy ({type(e).__name__}); se omiten noticias y análogos.\n"
+        if cat and cat["nuevas"]:   # noticia nueva relevante: se cruza con el gráfico, se avisa y se registra para medirla
+            try:
+                catalizadores.registrar(cat, precio)
+                avisos_noticias.append(catalizadores.formatear(cat, an if an_ok else None, dias_earn_t))
+                linea_veredicto += f"  Noticia nueva: {cat['sentimiento']} {cat['impacto']}/10\n"
+            except Exception as e:
+                logger.warning("radar %s (aviso noticia): %s: %s", ticker, type(e).__name__, e)
 
         lineas.append(
             f"* {ticker} ${precio:.2f} ({var_1d:+.2f}%)\n"
@@ -225,11 +256,26 @@ def ejecutar_barrido_autonomo():
         for fila in filas_analista:
             rv.registrar(fila)
         rv.actualizar(descargar_diario)
+        catalizadores.guardar_estado(estado_noticias)
+        catalizadores.actualizar_registro(descargar_diario)
         alertas.guardar_estado(estado)
         resumen = rv.resumen()
     except Exception as e:
         logger.warning("radar (memoria): %s: %s", type(e).__name__, e)
         resumen = None
+
+    if avisos_noticias:
+        enviar_whatsapp("CATALIZADORES\n\n" + "\n\n".join(avisos_noticias))
+
+    try:   # posiciones abiertas del diario: avisa una sola vez si tocan el stop o el objetivo 1
+        d_df = diario.cargar()
+        if (d_df["estado"] == "ABIERTA").any():
+            d_df, avisos = diario.revisar_posiciones(d_df, descargar_diario)
+            if avisos:                       # solo se reescribe el archivo si hay algo nuevo (evita choques con ediciones desde la app)
+                diario.guardar(d_df)
+                enviar_whatsapp("TUS POSICIONES\n\n" + "\n\n".join(avisos))
+    except Exception as e:
+        logger.warning("radar (diario): %s: %s", type(e).__name__, e)
 
     if alertas_nuevas:
         cuerpo = "\n\n".join(a["mensaje"] for a in alertas_nuevas)

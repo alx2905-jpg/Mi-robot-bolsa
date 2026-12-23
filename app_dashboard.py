@@ -21,6 +21,7 @@ from selector_opciones import (
 )
 from vista_backtest import renderizar_pestana_backtest
 from vista_alertas import renderizar_pestana_alertas
+from vista_diario import renderizar_diario
 from vista_analista import renderizar_analista, renderizar_multimarco
 from vista_glosario import renderizar_pestana_glosario
 from datos_mercado import (
@@ -345,16 +346,17 @@ if bot_activo:
 # ==============================================================================
 # 4. NAVEGACIÓN OPTIMIZADA (5 PESTAÑAS ESENCIALES)
 # ==============================================================================
-t_chart, t_agentes, t_payoff, t_options, t_reporte, t_backtest, t_alertas, t_glosario = st.tabs([
-    "📊 TradingView & Técnico",
-    "🧠 Agente IA",
-    "🎯 Payoff & Campana IA",
-    "📈 Cadena Opciones (CALL / PUT)",
-    f"🏢 Informe Fundamental ({ticker})",
-    "🧪 Backtest",
-    "🔔 Alertas y validación",
-    "📖 Glosario",
+t_chart, t_agentes, t_opc, t_operativa, t_reporte = st.tabs([
+    "📊 Gráfico y análisis",
+    "📰 Noticias y catalizadores",
+    "📈 Opciones",
+    "🧭 Mi operativa",
+    f"🏢 Fundamental ({ticker})",
 ])
+with t_opc:
+    t_payoff, t_options = st.tabs(["🎯 Payoff", "⛓️ Cadena CALL / PUT"])
+with t_operativa:
+    t_alertas, t_backtest = st.tabs(["🔔 Alertas, diario y validación", "🧪 Backtest"])
 
 # --- TAB 1: ACCESO TRADINGVIEW EN VIVO + GRÁFICO CUANTITATIVO ---
 with t_chart:
@@ -454,12 +456,7 @@ with t_payoff:
         )
         vol_base = max(0.15, min(2.0, contrato_cargado.get("iv", vol_base)))
 
-    sesgo_default = 0.0
-    if intel_ticker:
-        sesgo_default = float(np.clip(intel_ticker["metricas_probabilidad"].get("retorno_esp_30d", 0.0), -15.0, 15.0))
-        st.success(f"🧠 **Sesgo Histórico IA Sincronizado:** Campana ajustada con retorno esperado de análogos ({sesgo_default:+.2f}%).")
-    else:
-        st.caption("💡 Ejecute los **Agentes IA** en la pestaña anterior para desplazar automáticamente la campana con los análogos históricos.")
+    sesgo_default = 0.0          # campana centrada en el precio: los análogos (n≈4) no justifican desplazarla
 
     idx_tipo_default = 0
     if contrato_cargado and contrato_cargado["tipo"] == "PUT":
@@ -633,6 +630,25 @@ with t_options:
 
         # --- SECCIÓN SUPERIOR: TOP 5 CONTRATOS RECOMENDADOS POR IA ---
         intel_ticker = st.session_state["inteligencia_ia"].get(ticker)
+        modo_dir = st.radio("Dirección de los contratos", ["Según el gráfico (recomendado)", "Según el modelo estadístico", "CALL", "PUT"],
+                            horizontal=True, key="modo_dir_opciones",
+                            help="El modelo estadístico no mostró ventaja en los backtests; el análisis de gráfico aplica tu metodología top-down.")
+        dir_forzada, origen_dir = None, "modelo"
+        if modo_dir.startswith("Según el gráfico"):
+            origen_dir, dir_forzada = "gráfico", "ESPERAR"
+            r_mm, r_ag = st.session_state.get("mm_result"), st.session_state.get("ag_result")
+            if r_mm and r_mm.get("ticker") == ticker:
+                import analista_multimarco as _mm
+                _sint = _mm.sintetizar(r_mm["res"])
+                dir_forzada = {"ALCISTA": "CALL", "BAJISTA": "PUT"}.get(_sint["sesgo"], "ESPERAR")
+                st.caption(f"Sesgo del análisis multi-marco: **{_sint['sesgo'].lower()}** · {_sint['momento']}")
+            elif r_ag and r_ag.get("ticker") == ticker and r_ag["a"].get("ok"):
+                dir_forzada = {"COMPRAR": "CALL", "VENDER / REDUCIR": "PUT"}.get(r_ag["a"]["veredicto"], "ESPERAR")
+                st.caption(f"Veredicto del analista D1: **{r_ag['a']['veredicto']}**")
+            else:
+                st.info("Para usar el gráfico como guía, pulsa «Analizar» (D1 o varios marcos) en la pestaña 📊 Gráfico y análisis.")
+        elif modo_dir in ("CALL", "PUT"):
+            origen_dir, dir_forzada = "manual", modo_dir
         dir_sugerida, prob_comb, df_top5 = seleccionar_top5_contratos(
             calls=calls,
             puts=puts,
@@ -643,6 +659,7 @@ with t_options:
             presupuesto_max=presupuesto_max,
             r=TASA_R,
             q=DIV_Q,
+            direccion_forzada=dir_forzada,
         )
 
         if intel_ticker:
@@ -653,12 +670,14 @@ with t_options:
             )
 
         if dir_sugerida == "ESPERAR":
-            st.subheader("⏸️ Sin ventaja clara del modelo: ESPERAR")
-            st.info(
-                f"Sube {prob_call*100:.1f}% vs. baja {prob_put*100:.1f}%: la diferencia es menor al "
-                "mínimo para sugerir una dirección. No se fuerza una operación."
-            )
+            st.subheader("⏸️ Sin dirección clara: ESPERAR")
+            st.info("El gráfico no da una dirección operable ahora (o el modelo no ve ventaja). No se fuerza una operación."
+                    if origen_dir != "modelo" else
+                    f"Sube {prob_call*100:.1f}% vs. baja {prob_put*100:.1f}%: la diferencia es menor al mínimo para sugerir una dirección. No se fuerza una operación.")
             df_top5 = pd.DataFrame()
+        elif origen_dir != "modelo":
+            st.subheader(f"🎯 Top 5 Contratos {dir_sugerida} (dirección según {origen_dir} | Presupuesto ≤ ${presupuesto_max})")
+            st.caption("Prioriza liquidez y delta; confirma el objetivo técnico y el vencimiento en el panel de opciones de la pestaña 📊 (el objetivo debe ser alcanzable antes de vencer).")
         elif prob_comb < umbral_confianza:
             st.subheader(f"🎯 Top 5 {dir_sugerida} (probabilidad del modelo {prob_comb}% < mínimo {umbral_confianza}%)")
             st.caption("Se muestran como referencia; el modelo no alcanza tu umbral.")
@@ -826,9 +845,10 @@ with t_backtest:
 # --- TAB 7: ALERTAS Y VALIDACIÓN ---
 with t_alertas:
     renderizar_pestana_alertas(ticker, df_diario, est_smc, capital_cuenta, riesgo_operacion_pct)
+    renderizar_diario(ticker, df_diario)
 
-# --- TAB 8: GLOSARIO ---
-with t_glosario:
+# --- GLOSARIO (desplegable al final) ---
+with st.expander("📖 Glosario"):
     renderizar_pestana_glosario()
 
 # Auto-refresco cada 30 segundos si el modo "En Vivo (30s)" está activado

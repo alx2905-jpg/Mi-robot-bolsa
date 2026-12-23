@@ -25,6 +25,7 @@ MIN_VELAS = 60
 VENTANA_ANALISIS = 250           # velas D1 que se consideran (≈ 1 año)
 RR_MINIMO = 2.0
 STOP_ATR = 1.5
+UMBRAL_NOTICIA = 7          # impacto (1-10) de una noticia bajista que baja COMPRAR a ESPERAR
 UMBRAL_COMPRA = 3             # puntaje de confluencias mínimo para COMPRAR
 UMBRAL_VENTA = -2
 
@@ -351,6 +352,17 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") 
         elif (contexto.get("vix") or 0) >= alertas.VIX_ALTO:
             veredicto = "ESPERAR"
             razones.append(f"VIX alto ({contexto.get('vix')}): se baja de COMPRAR a ESPERAR")
+        else:
+            noticia = contexto.get("noticia")
+            dias_earn = contexto.get("dias_earnings")
+            if noticia and noticia["sentimiento"] == "BAJISTA" and noticia["impacto"] >= UMBRAL_NOTICIA:
+                veredicto = "ESPERAR"
+                razones.append(f"noticia bajista de impacto {noticia['impacto']}/10"
+                               + (f" («{noticia['titular'][:90]}»)" if noticia.get("titular") else "")
+                               + ": se baja de COMPRAR a ESPERAR hasta ver la reacción del precio")
+            elif dias_earn is not None and dias_earn <= alertas.DIAS_BLACKOUT_EARNINGS:
+                veredicto = "ESPERAR"
+                razones.append(f"resultados trimestrales en {dias_earn} día(s): se baja de COMPRAR a ESPERAR (evento binario)")
     if quiebre and not quiebre["con_volumen"]:
         razones.append(f"{quiebre['tipo']} sin volumen (vol. relativo {quiebre['vol_rel']}): suele ser falsa ruptura; esperar confirmación")
     if rsi < 30:

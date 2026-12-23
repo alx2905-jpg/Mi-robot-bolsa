@@ -247,8 +247,11 @@ class AgenteVigíaComparador:
         n = np.linalg.norm(a) * np.linalg.norm(b)
         return float(np.dot(a, b) / n) if n else 0.0
 
-    def analizar_y_comparar(self, ticker: str, base_historica: list[dict], generar_tesis: bool = True) -> dict:
-        noticias_detalle = self.obtener_noticias_detalladas(ticker)
+    def analizar_y_comparar(self, ticker: str, base_historica: list[dict], generar_tesis: bool = True,
+                            noticias_detalle: list[dict] | None = None) -> dict:
+        """`noticias_detalle` (opcional): titulares ya descargados, para no pedirlos dos veces."""
+        if noticias_detalle is None:
+            noticias_detalle = self.obtener_noticias_detalladas(ticker)
         titulares = self.obtener_noticias_en_vivo(ticker, noticias_detalle)
         calendario = self.obtener_calendario_economico(ticker)
         macro = self.obtener_contexto_macro_actual(ticker)

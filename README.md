@@ -82,3 +82,18 @@ El radar registra hacia adelante las entradas `MULTIMARCO_ENTRADA` para medir si
 ## Respaldo de precios (opcional)
 Si defines los secretos `ALPACA_KEY_ID` y `ALPACA_SECRET_KEY` (cuenta gratuita de datos de Alpaca), el radar usa Alpaca cuando Yahoo falla o devuelve pocos datos.
 Sin los secretos todo funciona como antes. Es un respaldo de disponibilidad, no una fuente de ventaja.
+
+## Diario de operaciones
+Pestaña «Alertas y validación» → «Diario de operaciones». Registras entrada, stop, objetivo 1 (precios de la acción), motivo y el veredicto del analista;
+se guarda en `datos/diario_operaciones.csv` (y en GitHub si hay `GITHUB_TOKEN`). El radar avisa por WhatsApp, una sola vez, si una posición abierta toca el stop o el objetivo 1.
+Al cerrar, el resumen compara tus resultados (en R) cuando el sistema respaldaba la operación frente a cuando no.
+
+## Noticias y catalizadores
+`catalizadores.py`: clasifica titulares por reglas (transparentes) y, si existe, combina con el diagnóstico de la IA. El radar avisa por WhatsApp de
+noticias NUEVAS de impacto ≥ 6 cruzadas con lo que dice el gráfico, y baja un COMPRAR del analista a ESPERAR si hay una noticia bajista de impacto ≥ 7
+o resultados en 7 días o menos. Cada noticia con sesgo se registra en `datos/registro_noticias.csv` y se mide a 1 y 5 días (`catalizadores.resumen()`).
+Es un filtro de riesgo, no una señal de compra.
+
+## Pestañas
+📊 Gráfico y análisis · 📰 Noticias y catalizadores · 📈 Opciones (Payoff · Cadena) · 🧭 Mi operativa (Alertas, diario y validación · Backtest) · 🏢 Fundamental.
+El glosario es un desplegable al final. En Opciones, la dirección del Top 5 sale por defecto del análisis de gráfico.

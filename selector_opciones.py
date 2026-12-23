@@ -114,6 +114,7 @@ def seleccionar_top5_contratos(
     q: float = 0.0,
     min_oi: int = MIN_OPEN_INTEREST,
     max_spread_pct: float = MAX_SPREAD_PCT,
+    direccion_forzada: str | None = None,
 ) -> tuple[str, float, pd.DataFrame]:
     """
     Top 5 contratos de la dirección que sugiere el modelo, aplicando filtros de liquidez.
@@ -121,6 +122,9 @@ def seleccionar_top5_contratos(
     Devuelve (direccion, probabilidad_en_%, dataframe). Si la dirección es ESPERAR, el DataFrame va vacío.
     """
     direccion, prob_dir = decidir_direccion(prob_sube, prob_baja)
+    if direccion_forzada in ("CALL", "PUT", "ESPERAR"):      # dirección decidida por el análisis de gráfico (o por el usuario)
+        direccion = direccion_forzada
+        prob_dir = prob_sube if direccion == "CALL" else prob_baja if direccion == "PUT" else prob_dir
     if direccion == "ESPERAR" or T <= 0:
         return direccion, round(prob_dir * 100, 1), pd.DataFrame()
 

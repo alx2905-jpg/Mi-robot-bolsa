@@ -4,6 +4,7 @@ import numpy as np
 import plotly.graph_objects as go
 from agente_arqueologo import AgenteArqueologo
 from agente_vigia import AgenteVigíaComparador
+import catalizadores
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -81,10 +82,10 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
     Renderiza el panel completo del Sistema Multi-Agente dentro de Streamlit y sincroniza
     sus conclusiones con st.session_state para el resto de la app.
     """
-    st.markdown("## 🧠 Centro de Inteligencia Multi-Agente: Análogos Históricos")
+    st.markdown("## 📰 Noticias y catalizadores")
     st.caption(
-        "Escanea choques extremos del pasado, los cruza con las noticias y el régimen macro actual "
-        "mediante similitud vectorial y proyecta trayectorias y probabilidades empíricas."
+        "Lee los titulares en vivo, detecta catalizadores y los cruza con el gráfico y el calendario. "
+        "Los análogos históricos quedan abajo como contexto de muestra pequeña."
     )
 
     col_inp1, col_inp2, col_btn = st.columns([2, 1, 1.5])
@@ -195,36 +196,62 @@ def renderizar_pestana_agentes_ia(ticker_default: str = "NVDA"):
 
     st.divider()
 
-    # BLOQUE 2: Probabilidades Empíricas
-    st.subheader("📊 Qué pasó en los análogos más cercanos")
-    st.warning(
-        f"Solo {probs.get('n_analogos', len(analogos))} eventos: sirve como contexto histórico, "
-        "NO como probabilidad real (con 4 casos los porcentajes solo pueden ser 0/25/50/75/100%)."
-    )
-    p1, p2, p3, p4 = st.columns(4)
-    p1.metric("Análogos que subieron a 5D", f"{probs['suben_5d']} de {probs['n_analogos']}")
-    p2.metric("Análogos que subieron a 15D", f"{probs['suben_15d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_15d']}%")
-    p3.metric("Análogos que subieron a 30D", f"{probs['suben_30d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_30d']}%")
-    p4.metric("Análogo más cercano", analogos[0]["fecha"], f"coseno {analogos[0]['similitud_cruda']:.2f}")
-
-    # BLOQUE 3: Gráfico de Trayectorias Análogas Superpuestas
-    fig_trayectorias = dibujar_grafico_trayectorias_analogas(ticker, macro["precio_actual"], analogos)
-    st.plotly_chart(fig_trayectorias, use_container_width=True)
-
-    # BLOQUE 4: Veredicto del Agente Estratega
-    st.subheader("🎯 Tesis del Agente Estratega (Cruce Histórico vs. Actualidad)")
-    st.markdown(resultado["tesis_final"])
+    # BLOQUE: catalizadores (reglas) cruzados con el gráfico
+    st.subheader(f"⚡ Catalizadores detectados en {ticker}")
+    filas = []
+    for d in (resultado.get("noticias_detalle") or []):
+        c = catalizadores.clasificar_titular(d.get("titulo", ""), d.get("fuente", ""))
+        if c["impacto"] >= 5:
+            filas.append({"impacto": c["impacto"], "sesgo": {1: "🟢 alcista", -1: "🔴 bajista", 0: "⚪ evento"}[c["signo"]],
+                          "titular": d["titulo"], "fuente": d["fuente"], "fecha": d.get("fecha", "")})
+    if filas:
+        filas.sort(key=lambda f: f["impacto"], reverse=True)
+        st.dataframe(pd.DataFrame(filas[:10]), use_container_width=True, hide_index=True)
+        top = max(filas, key=lambda f: f["impacto"])
+        ag = st.session_state.get("ag_result")
+        an = ag["a"] if ag and ag.get("ticker") == ticker and ag["a"].get("ok") else None
+        cat = {"ticker": ticker, "signo": 1 if "alcista" in top["sesgo"] else -1 if "bajista" in top["sesgo"] else 0,
+               "impacto": top["impacto"], "origen": "reglas", "sentimiento": "ALCISTA" if "alcista" in top["sesgo"] else "BAJISTA" if "bajista" in top["sesgo"] else "NEUTRAL",
+               "nuevas": []}
+        st.info("**Qué hacer con la noticia más fuerte según el gráfico:** " + catalizadores.lectura_tecnica(cat, an)
+                + ("" if an else " (Pulsa «Analizar» en la pestaña 📊 para cruzarla con niveles reales.)"))
+        st.caption("Clasificación por palabras clave, no por IA: sirve como filtro de riesgo (no entrar a ciegas ante una noticia fuerte), "
+                   "no como señal de compra. El radar registra estos eventos para medir si anticipan movimientos.")
+    else:
+        st.info("Ningún titular reciente alcanza impacto 5/10 por reglas.")
 
     st.divider()
+    with st.expander("🕰️ Análogos históricos (muestra pequeña, solo contexto)"):
+        # BLOQUE 2: Probabilidades Empíricas
+        st.subheader("📊 Qué pasó en los análogos más cercanos")
+        st.warning(
+            f"Solo {probs.get('n_analogos', len(analogos))} eventos: sirve como contexto histórico, "
+            "NO como probabilidad real (con 4 casos los porcentajes solo pueden ser 0/25/50/75/100%)."
+        )
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Análogos que subieron a 5D", f"{probs['suben_5d']} de {probs['n_analogos']}")
+        p2.metric("Análogos que subieron a 15D", f"{probs['suben_15d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_15d']}%")
+        p3.metric("Análogos que subieron a 30D", f"{probs['suben_30d']} de {probs['n_analogos']}", f"Retorno prom: {probs['retorno_esp_30d']}%")
+        p4.metric("Análogo más cercano", analogos[0]["fecha"], f"coseno {analogos[0]['similitud_cruda']:.2f}")
 
-    # BLOQUE 5: Tabla Comparativa de Eventos Históricos Similares
-    st.subheader("🏛️ Evidencia Histórica: Eventos Similares Detectados por el Agente Arqueólogo")
-    df_tabla = pd.DataFrame(analogos)[[
-        "fecha", "ranking_similitud", "categoria", "retorno_dia_%",
-        "post_5d_%", "post_15d_%", "post_30d_%", "vix", "catalizador"
-    ]]
-    df_tabla.columns = [
-        "Fecha", "Rango similitud", "Categoría", "Choque Día %",
-        "Post 5D %", "Post 15D %", "Post 30D %", "VIX", "Catalizador Histórico"
-    ]
-    st.dataframe(df_tabla, use_container_width=True, hide_index=True)
+        # BLOQUE 3: Gráfico de Trayectorias Análogas Superpuestas
+        fig_trayectorias = dibujar_grafico_trayectorias_analogas(ticker, macro["precio_actual"], analogos)
+        st.plotly_chart(fig_trayectorias, use_container_width=True)
+
+        # BLOQUE 4: Veredicto del Agente Estratega
+        st.subheader("🎯 Tesis del Agente Estratega (Cruce Histórico vs. Actualidad)")
+        st.markdown(resultado["tesis_final"])
+
+        st.divider()
+
+        # BLOQUE 5: Tabla Comparativa de Eventos Históricos Similares
+        st.subheader("🏛️ Evidencia Histórica: Eventos Similares Detectados por el Agente Arqueólogo")
+        df_tabla = pd.DataFrame(analogos)[[
+            "fecha", "ranking_similitud", "categoria", "retorno_dia_%",
+            "post_5d_%", "post_15d_%", "post_30d_%", "vix", "catalizador"
+        ]]
+        df_tabla.columns = [
+            "Fecha", "Rango similitud", "Categoría", "Choque Día %",
+            "Post 5D %", "Post 15D %", "Post 30D %", "VIX", "Catalizador Histórico"
+        ]
+        st.dataframe(df_tabla, use_container_width=True, hide_index=True)
