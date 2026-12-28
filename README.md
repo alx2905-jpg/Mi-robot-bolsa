@@ -97,3 +97,8 @@ Es un filtro de riesgo, no una señal de compra.
 ## Pestañas
 📊 Gráfico y análisis · 📰 Noticias y catalizadores · 📈 Opciones (Payoff · Cadena) · 🧭 Mi operativa (Alertas, diario y validación · Backtest) · 🏢 Fundamental.
 El glosario es un desplegable al final. En Opciones, la dirección del Top 5 sale por defecto del análisis de gráfico.
+
+## Backtest del analista
+`backtest_analista.py` (workflow manual «Backtest del analista»): corre el analista día a día sobre la historia, sin mirar el futuro, y mide si sus veredictos
+(COMPRAR, VENDER, ESPERAR, puntaje de confluencias) superan el retorno medio del mismo activo, con validación fuera de muestra. Resultado en `datos/backtest_analista.csv`
+y en la pestaña «Mi operativa». No incluye SPY/VIX/noticias ni los marcos cortos.

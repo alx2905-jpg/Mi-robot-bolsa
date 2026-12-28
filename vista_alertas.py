@@ -51,6 +51,7 @@ def renderizar_pestana_alertas(ticker: str, df_diario: pd.DataFrame, est_smc: di
 
     st.divider()
     _mostrar_canasta()
+    _mostrar_backtest_analista()
     _mostrar_laboratorio()
     st.subheader("Evidencia hacia adelante (alertas reales del radar)")
     log = rv.cargar()
@@ -91,6 +92,29 @@ def _mostrar_canasta() -> None:
     st.dataframe(v.drop(columns="horizonte"), use_container_width=True, hide_index=True)
     st.caption("Una señal solo merece confianza si dice «ventaja», con n ≥ 30 y exceso positivo en 3 o más activos. "
                "Los porcentajes están en %. El t real es algo menor porque los activos se mueven juntos.")
+    st.divider()
+
+
+def _mostrar_backtest_analista() -> None:
+    from pathlib import Path
+    ruta = Path(rv.DIRECTORIO_DATOS) / "backtest_analista.csv"
+    st.subheader("Backtest del analista (¿sus veredictos anticipan algo?)")
+    if not ruta.exists():
+        st.info("Aún no hay resultados. En GitHub: Actions → *Backtest del analista (manual)* → Run workflow (tarda pocos minutos).")
+        return
+    try:
+        res = pd.read_csv(ruta)
+    except Exception as e:
+        st.warning(f"No se pudo leer el resultado: {e}")
+        return
+    val = res[res["tramo"] == "validación"].copy()
+    for c in ("acierto", "exceso"):
+        val[c] = (val[c] * 100).round(2)
+    val["t"] = val["t"].round(2)
+    st.caption("Tramo de VALIDACIÓN (años recientes). Exceso = retorno por operación sobre el retorno medio del mismo activo, descontando costos. "
+               "Solo cuenta «VENTAJA en validación»; aun así debe confirmarse con la evidencia hacia adelante.")
+    st.dataframe(val[["grupo", "horizonte", "n", "activos", "activos_con_exceso", "acierto", "exceso", "t", "veredicto"]],
+                 use_container_width=True, hide_index=True)
     st.divider()
 
 
