@@ -55,6 +55,7 @@ def test_veredicto_exige_validacion_y_muestra():
 def test_correr_extremo_a_extremo_con_datos_sinteticos():
     dfs = {"A": _serie(900, seed=1), "B": _serie(900, seed=2), "C": _serie(900, seed=3)}
     res = ba.correr(dfs, 5.0, paso=30)
+    assert res["grupo"].str.startswith("Factor ").any() and "COMPRAR" in set(res["grupo"])      # COMPRAR aparece aunque no haya observaciones
     assert not res.empty and {"grupo", "tramo", "horizonte", "n", "t", "exceso", "veredicto"} <= set(res.columns)
     assert not any(str(v).startswith("VENTAJA") for v in res["veredicto"])                   # ruido puro: nunca debe salir ventaja
     assert not ba.formatear(res).empty and ba.correr({}).empty
