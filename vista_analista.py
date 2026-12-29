@@ -74,6 +74,8 @@ def renderizar_analista(ticker: str, df_diario: pd.DataFrame) -> None:
         extras.append(f"ruptura y retesteo {a['retest']['direccion'].lower()}")
     if a.get("squeeze"):
         extras.append("compresión de volatilidad (squeeze)")
+    if a.get("linea_tendencia"):
+        extras.append(f"línea de tendencia ({a['linea_tendencia']['tipo']}, solo referencia)")
     rd = a.get("redondos")
     if rd:
         extras.append(f"redondos {rd['abajo']} / {rd['arriba']}")

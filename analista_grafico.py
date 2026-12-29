@@ -64,6 +64,23 @@ def _rr(entrada: float, stop: float, objetivo: float | None) -> float | None:
 
 
 
+def _linea_tendencia(v: pd.DataFrame, estructura: str, sh: list[dict], sl: list[dict]) -> dict | None:
+    """Línea de tendencia como REFERENCIA dinámica (nunca puntúa ni decide): en tendencia alcista une los dos últimos mínimos
+    crecientes; en bajista, los dos últimos máximos decrecientes."""
+    if estructura == "ALCISTA" and len(sl) >= 2 and sl[-1]["precio"] > sl[-2]["precio"]:
+        p1, p2, tipo = sl[-2], sl[-1], "soporte dinámico"
+    elif estructura == "BAJISTA" and len(sh) >= 2 and sh[-1]["precio"] < sh[-2]["precio"]:
+        p1, p2, tipo = sh[-2], sh[-1], "resistencia dinámica"
+    else:
+        return None
+    if p2["idx"] <= p1["idx"]:
+        return None
+    pendiente = (p2["precio"] - p1["precio"]) / (p2["idx"] - p1["idx"])
+    ultimo = len(v) - 1
+    return {"tipo": tipo, "fecha1": v.index[p1["idx"]], "precio1": round(p1["precio"], 2),
+            "fecha2": v.index[ultimo], "precio2": round(p2["precio"] + pendiente * (ultimo - p2["idx"]), 2)}
+
+
 # --------------------------------------------------------- confluencias técnicas
 def _tendencia_semanal(d: pd.DataFrame) -> str:
     w = d["Close"].astype(float).resample("W").last().dropna()
@@ -227,6 +244,7 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") 
     retest = met.ruptura_y_retesteo(v, [_zona(z, atr) for z in zonas_res if z["toques"] >= 2],
                                     [_zona(z, atr) for z in zonas_sup if z["toques"] >= 2], atr, vela_signo)
     fib = _niveles_fibonacci(v, i_max)
+    linea = _linea_tendencia(v, estructura, sh, sl)
     _etiquetar_confluencias(resistencias + soportes, atr, {"EMA20": ema20, "EMA50": ema50, "EMA200": ema200}, fib, demanda, oferta)
     cierres_recientes = c.tail(6).values[:-1]
     perdido = None
@@ -235,9 +253,10 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") 
         if precio < zz["bajo"] - 0.1 * atr and bool(np.any(cierres_recientes >= zz["bajo"])):
             perdido = zz
             break
-    zonas_alcistas = soportes[:1] + demanda[:1] + ([{"bajo": retest["zona"][0], "alto": retest["zona"][1]}]
+    fuertes = lambda zs: [z for z in zs if z["toques"] >= 2]        # método: «rebotado al menos 2 o 3 veces»; con 1 toque no se decide
+    zonas_alcistas = fuertes(soportes)[:1] + demanda[:1] + ([{"bajo": retest["zona"][0], "alto": retest["zona"][1]}]
                                                     if retest and retest["direccion"] == "ALCISTA" else [])
-    zonas_bajistas = resistencias[:1] + oferta[:1] + ([{"bajo": retest["zona"][0], "alto": retest["zona"][1]}]
+    zonas_bajistas = fuertes(resistencias)[:1] + oferta[:1] + ([{"bajo": retest["zona"][0], "alto": retest["zona"][1]}]
                                                        if retest and retest["direccion"] == "BAJISTA" else [])
     zona_entrada = _zona_cercana(zonas_alcistas, precio, atr, True)
     zona_techo = _zona_cercana(zonas_bajistas, precio, atr, False)
@@ -398,7 +417,7 @@ def analizar(df: pd.DataFrame, contexto: dict | None = None, marco: str = "1d") 
         "escenario_a": esc_a, "escenario_b": esc_b, "escenario_c": esc_c, "veredicto": veredicto, "razones": razones,
         "contexto": contexto or {}, "puntaje": puntaje, "conviccion": conviccion, "factores": factores, "checklist": checklist,
         "semanal": semanal, "estructura": estructura, "fibonacci": fib, "quiebre": quiebre, "retest": retest,
-        "squeeze": squeeze, "redondos": redondos, "vol_rel": None if np.isnan(vol_rel) else round(vol_rel, 2),
+        "squeeze": squeeze, "redondos": redondos, "linea_tendencia": linea, "vol_rel": None if np.isnan(vol_rel) else round(vol_rel, 2),
         "cerca_soporte": bool(cerca_soporte), "cerca_resistencia": bool(cerca_resistencia), "vela": vela,
         "vela_signo": vela_signo, "vela_low": round(vela_low, 2), "vela_high": round(vela_high, 2), "divergencia": diverg,
         "zona_entrada": zona_entrada, "zona_techo": zona_techo,
@@ -504,6 +523,10 @@ def construir_figura(df: pd.DataFrame, a: dict, ticker: str, dias: int = 250, ma
             continue
         fig.add_hline(y=nivel, line_color="rgba(200,200,220,0.18)", line_width=1, row=1, col=1,
                       annotation_text=f"{nivel:g}", annotation_position="top left", annotation_font=dict(size=9, color="#7f8da3"))
+    lt = a.get("linea_tendencia")
+    if lt:
+        fig.add_trace(go.Scatter(x=[lt["fecha1"], lt["fecha2"]], y=[lt["precio1"], lt["precio2"]], mode="lines",
+                                 name=f"Línea de tendencia ({lt['tipo']}, referencia)", line=dict(color="#9aa7bd", width=1.2, dash="dot")), row=1, col=1)
     q = a.get("quiebre")
     if q:
         fig.add_hline(y=q["nivel"], line_dash="dashdot", line_color="#ffb300" if q["con_volumen"] else "#8a97ad", line_width=1, row=1, col=1,
