@@ -1,0 +1,30 @@
+name: Pruebas automáticas
+
+# Corre las pruebas en cada cambio del repositorio. Incluye tests/test_cumple_metodologia.py, que verifica
+# punto por punto que el análisis sigue tu metodología (ver METODOLOGIA.md). Si algo se rompe, el commit sale en rojo.
+on:
+  push:
+    branches: [principal, main]
+    paths-ignore: ['datos/**', '**.md']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
