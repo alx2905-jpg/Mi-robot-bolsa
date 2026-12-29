@@ -111,10 +111,15 @@ def _mostrar_backtest_analista() -> None:
     for c in ("acierto", "exceso"):
         val[c] = (val[c] * 100).round(2)
     val["t"] = val["t"].round(2)
-    st.caption("Tramo de VALIDACIÓN (años recientes). Exceso = retorno por operación sobre el retorno medio del mismo activo, descontando costos. "
+    cols = ["grupo", "horizonte", "n", "activos", "activos_con_exceso", "acierto", "exceso", "t", "veredicto"]
+    es_factor = val["grupo"].str.startswith("Factor ")
+    st.caption("Tramo de VALIDACIÓN (años recientes). Exceso = retorno por operación sobre el retorno medio del mismo activo, descontando costos "
+               "(un exceso NEGATIVO con t muy bajo significa que la señal rindió PEOR que un día cualquiera). "
                "Solo cuenta «VENTAJA en validación»; aun así debe confirmarse con la evidencia hacia adelante.")
-    st.dataframe(val[["grupo", "horizonte", "n", "activos", "activos_con_exceso", "acierto", "exceso", "t", "veredicto"]],
-                 use_container_width=True, hide_index=True)
+    st.dataframe(val[~es_factor][cols], use_container_width=True, hide_index=True)
+    if es_factor.any():
+        with st.expander("Por factor del puntaje (qué parte del análisis ayuda y cuál estorba)"):
+            st.dataframe(val[es_factor][cols], use_container_width=True, hide_index=True)
     st.divider()
 
 

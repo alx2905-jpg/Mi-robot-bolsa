@@ -40,14 +40,18 @@ def observaciones(df: pd.DataFrame, ticker: str, paso: int = 5, minimo: int = MI
     df = df.copy()
     df.index = _naive(pd.DatetimeIndex(df.index))
     fwd = {h: retorno_adelante(df, h).to_numpy() for h in HORIZONTES}
-    filas = []
+    filas, nombres = [], []
     for i in range(minimo, len(df) - max(HORIZONTES) - 1, paso):
         a = ag.analizar(df.iloc[max(0, i + 1 - ventana):i + 1], None)
         if not a.get("ok"):
             continue
         filas.append({"fecha": df.index[i], "pos": i, "ticker": ticker, "veredicto": a["veredicto"], "puntaje": a["puntaje"],
-                      "tendencia": a["tendencia"], **{f"r{h}": fwd[h][i] for h in HORIZONTES}})
-    return pd.DataFrame(filas)
+                      "tendencia": a["tendencia"], **{f"f{k}": f["valor"] for k, f in enumerate(a["factores"])},
+                      **{f"r{h}": fwd[h][i] for h in HORIZONTES}})
+        nombres = nombres or [f["factor"] for f in a["factores"]]
+    out = pd.DataFrame(filas)
+    out.attrs["factores"] = nombres
+    return out
 
 
 def _evaluar(obs: pd.DataFrame, base: dict[str, float], filtro, direccion: int, h: int, costo: float) -> dict | None:
@@ -81,23 +85,30 @@ def veredicto(entren: dict | None, valid: dict | None) -> str:
     return "no demostrada"
 
 
-def correr(dfs: dict[str, pd.DataFrame], costo_bps: float = 5.0, paso: int = 5) -> pd.DataFrame:
+def correr(dfs: dict[str, pd.DataFrame], costo_bps: float = 5.0, paso: int = 1) -> pd.DataFrame:
     costo = costo_bps / 10000.0
-    obs = pd.concat([observaciones(df, tk, paso) for tk, df in dfs.items()], ignore_index=True) if dfs else pd.DataFrame()
-    if obs.empty:
+    partes = [observaciones(df, tk, paso) for tk, df in dfs.items()]
+    partes = [p for p in partes if not p.empty]
+    if not partes:
         return pd.DataFrame()
+    nombres = next((p.attrs["factores"] for p in partes if p.attrs.get("factores")), [])
+    obs = pd.concat(partes, ignore_index=True)
     base = {tk: {h: float(np.nanmean(g[f"r{h}"])) for h in HORIZONTES} for tk, g in obs.groupby("ticker")}
     ini, fin = obs["fecha"].min(), obs["fecha"].max()
     corte = ini + (fin - ini) * FRACCION_ENTRENAMIENTO
     tramos = {"entrenamiento": obs[obs["fecha"] <= corte], "validación": obs[obs["fecha"] > corte]}
+    grupos = dict(GRUPOS)
+    for k, nom in enumerate(nombres):             # cada factor del puntaje por separado: +1 se mide largo, -1 corto
+        for val, d in ((1, 1), (-1, -1)):
+            grupos[f"Factor {nom} = {val:+d}"] = (nom, (lambda o, k=k, val=val: o[f"f{k}"] == val), d)
     filas = []
-    for nombre, (desc, filtro, d) in GRUPOS.items():
+    for nombre, (desc, filtro, d) in grupos.items():
         for h in HORIZONTES:
             r = {t: _evaluar(o, base, filtro, d, h, costo) if len(o) else None for t, o in tramos.items()}
+            ver = veredicto(r["entrenamiento"], r["validación"])
             for t, res in r.items():
-                if res is None:
-                    continue
-                filas.append({"grupo": nombre, "tramo": t, "horizonte": h, **res, "veredicto": veredicto(r["entrenamiento"], r["validación"])})
+                vacio = {"n": 0, "activos": 0, "activos_con_exceso": 0, "exceso": np.nan, "t": np.nan, "acierto": np.nan}
+                filas.append({"grupo": nombre, "tramo": t, "horizonte": h, **(res or vacio), "veredicto": ver})   # n=0 también se muestra
     out = pd.DataFrame(filas)
     out.attrs["corte"] = str(corte.date())
     out.attrs["observaciones"] = len(obs)
@@ -117,7 +128,7 @@ def main(argv=None) -> int:
     ap.add_argument("tickers", nargs="+")
     ap.add_argument("--anos", type=int, default=10)
     ap.add_argument("--costo-bps", type=float, default=5.0)
-    ap.add_argument("--paso", type=int, default=5)
+    ap.add_argument("--paso", type=int, default=1, help="cada cuántas sesiones se evalúa (1 = todas; no se pierden señales de un solo día)")
     ap.add_argument("--csv", default="")
     a = ap.parse_args(argv)
     dfs = {}

@@ -96,7 +96,9 @@ def renderizar_analista(ticker: str, df_diario: pd.DataFrame) -> None:
         st.write(r["texto"])
     elif usar_ia:
         st.caption("La IA no estuvo disponible; se muestran solo las reglas.")
-    st.caption("Los veredictos COMPRAR / VENDER del radar se registran en «Evidencia hacia adelante» para medir si funcionan.")
+    st.caption("Los veredictos COMPRAR / VENDER del radar se registran en «Evidencia hacia adelante» para medir si funcionan. "
+               "⚠️ En el backtest histórico (pestaña 🧭 Mi operativa) los veredictos y el puntaje NO superaron al azar: úsalos como lista de chequeo "
+               "y plan de riesgo, no como predicción.")
 
 
 # ----------------------------------------------------------------------- multi-marco
