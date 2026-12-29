@@ -13,6 +13,10 @@ on:
         description: 'Años de historia'
         required: true
         default: '10'
+      paso:
+        description: 'Evaluar cada N sesiones (1 = todas, recomendado)'
+        required: true
+        default: '1'
       costo_bps:
         description: 'Costo por operación (pb)'
         required: true
@@ -28,7 +32,7 @@ concurrency:
 jobs:
   backtest-analista:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -41,9 +45,10 @@ jobs:
           TICKERS: ${{ github.event.inputs.tickers }}
           ANOS: ${{ github.event.inputs.anos }}
           COSTO: ${{ github.event.inputs.costo_bps }}
+          PASO: ${{ github.event.inputs.paso }}
         run: |
           mkdir -p datos
-          python backtest_analista.py --anos "$ANOS" --costo-bps "$COSTO" --csv datos/backtest_analista.csv ${TICKERS//,/ } | tee salida.txt
+          python backtest_analista.py --anos "$ANOS" --costo-bps "$COSTO" --paso "$PASO" --csv datos/backtest_analista.csv ${TICKERS//,/ } | tee salida.txt
           {
             echo '### Backtest del analista'
             echo '```'
